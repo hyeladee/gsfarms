@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # Defined apps
     "frontend.apps.FrontendConfig",
+    "users.apps.UsersConfig",
 ]
 
 MIDDLEWARE = [
@@ -86,7 +87,6 @@ WSGI_APPLICATION = "gsfarms.wsgi.application"
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 DATABASES = {
     "default": dj_database_url.config(
-        #default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
         conn_max_age=600,
         ssl_require=not DEBUG,
         conn_health_checks=True,
@@ -96,7 +96,6 @@ DATABASES = {
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
-
 AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
@@ -118,7 +117,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = "en-us"
 
-TIME_ZONE = os.getenv("TIME_ZONE")
+TIME_ZONE = "Africa/Lagos"
 
 USE_I18N = True
 
@@ -139,3 +138,9 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
+
+
+LOGIN_URL = "auth:login"
+LOGIN_REDIRECT_URL = "frontend:home"
+LOGOUT_REDIRECT_URL = "auth:logout"
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")

@@ -4,16 +4,14 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>{% block title %}GS Farms{% endblock %}</title>
-
+        <title>{% block title %}GreenSalt Farms{% endblock %}</title>
+        
         <link rel="stylesheet" href="{% static 'css/tailwind-styles.css' %}" />
 
     </head>
     <body>
         <header></header>
-        <main>
-            {% block content %} {% endblock %}
-        </main>
+        <main>{% block content %} {% endblock %}</main>
         <footer></footer>
     </body>
 </html>
