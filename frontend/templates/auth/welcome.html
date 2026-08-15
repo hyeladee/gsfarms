@@ -1,0 +1,4 @@
+{% extends "base.html" %} {% block content %}
+<p>We are glad you are here, {{ user.first_name|default:user.username | capfirst }}!</p>
+<h2>Welcome to GreenSalt Farms</h2>
+{% endblock %}

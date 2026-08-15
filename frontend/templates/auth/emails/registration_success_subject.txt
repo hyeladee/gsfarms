@@ -1,0 +1,1 @@
+Welcome to Greensalt Farms, {{ user.first_name|default:user.username | capfirst }}
