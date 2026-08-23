@@ -1,0 +1,581 @@
+DOCUMENTATION DRAFT
+
+
+                         BUSINESS
+                            │
+             ┌──────────────┴──────────────┐
+             │                             │
+         OPERATIONS                    SALES / CRM
+             │                             │
+          Batches                      Customers
+             │                             │
+         Expenses                    Sales/Orders
+             │                             │
+             └───────────┬─────────────────┘
+                         │
+                    Financials
+                         │
+              ┌──────────┴──────────┐
+              │                     │
+            Bank                   Cash
+              │                     │
+              └──────────┬──────────┘
+                         │
+                     Dashboard
+
+
+
+
+
+
+
+
+Customer
+   │
+   ├───────────────┐
+   │               │
+   ▼               ▼
+Sale/Order      CustomerPayment
+   │
+   ├── SaleItems
+   │       │
+   │       └── Product
+   │
+   └── Payments
+
+Batch
+   │
+   ├── BatchExpenses
+   │
+   └── SaleItems
+
+FinancialAccount
+   │
+   └── Transactions
+
+
+
+
+
+
+
+
+
+
+
+Customer
+   │ 1
+   │
+   │ N
+   ▼
+Sale ──────────────── N ───── CustomerPayment
+ │
+ │ 1
+ │
+ │ N
+ ▼
+SaleItem
+ │
+ ├──── Product
+ │
+ └──── Batch
+
+
+Batch
+ │
+ └──── N ─── Expense
+
+
+FinancialAccount
+ │
+ └──── N ─── FinancialTransaction
+
+
+
+
+
+
+
+┌───────────────────────────────────────────────┐
+│                  DASHBOARD                    │
+├──────────────┬──────────────┬─────────────────┤
+│ Revenue      │ Expenses     │ Profit          │
+│ ₦xxx,xxx     │ ₦xxx,xxx     │ ₦xxx,xxx        │
+├──────────────┼──────────────┼─────────────────┤
+│ Outstanding  │ Customers    │ Active Batches  │
+│ ₦xx,xxx      │ 124          │ 3               │
+├──────────────┴──────────────┴─────────────────┤
+│                                               │
+│ Revenue vs Expenses                           │
+│                                               │
+├───────────────────────────────────────────────┤
+│                                               │
+│ Outstanding Customer Balances                 │
+│                                               │
+├───────────────────────────────────────────────┤
+│                                               │
+│ Batch Performance                             │
+│                                               │
+└───────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+                    ┌──────────────┐
+                    │   Customer   │
+                    └──────┬───────┘
+                           │
+                           │ 1:N
+                           ▼
+                    ┌──────────────┐
+                    │     Sale     │
+                    └──────┬───────┘
+                           │
+                     1:N   │
+                           ▼
+                    ┌──────────────┐
+                    │   SaleItem   │
+                    └───┬──────┬───┘
+                        │      │
+                        │      └──────────┐
+                        ▼                 ▼
+                    Product             Batch
+                                          │
+                                          │
+                                          ▼
+                                      Expenses
+
+
+Sale
+ │
+ │ 1:N
+ ▼
+Payment
+ │
+ │ N:1
+ ▼
+FinancialAccount
+ │
+ │
+ ▼
+FinancialTransaction
+
+
+
+
+
+
+                    ┌─────────────────────────┐
+                    │      FARM OPERATIONS    │
+                    │                         │
+                    │ Batches                 │
+                    │ Stock                   │
+                    │ Mortality               │
+                    │ Health                  │
+                    │ Quarantine              │
+                    │ Treatments              │
+                    └────────────┬────────────┘
+                                 │
+                                 ▼
+┌─────────────────┐       ┌─────────────────────┐
+│    CUSTOMERS    │──────▶│       SALES         │
+│                 │       │                     │
+│ CRM             │       │ Orders              │
+│ Contacts        │       │ Sale Items          │
+│ History         │       │ Payments            │
+└─────────────────┘       └──────────┬──────────┘
+                                     │
+                                     │
+                       ┌─────────────┴──────────────┐
+                       │                            │
+                       ▼                            ▼
+              ┌─────────────────┐          ┌─────────────────┐
+              │    FINANCE      │          │  ONLINE STORE   │
+              │                 │          │                 │
+              │ Accounts        │          │ Products        │
+              │ Transactions    │          │ Cart            │
+              │ Expenses        │          │ Checkout        │
+              │ Profit          │          │ Online Orders   │
+              └─────────────────┘          └─────────────────┘
+
+
+
+
+
+
+                     ┌───────────────────┐
+                     │   CORE BUSINESS   │
+                     │                   │
+                     │ Customers         │
+                     │ Products          │
+                     │ Inventory         │
+                     │ Sales             │
+                     │ Payments          │
+                     │ Finance           │
+                     └─────────▲─────────┘
+                               │
+                         creates/updates
+                               │
+                     ┌─────────┴─────────┐
+                     │   ONLINE STORE    │
+                     │                   │
+                     │ Product catalogue │
+                     │ Cart              │
+                     │ Checkout          │
+                     │ Online orders     │
+                     └───────────────────┘
+
+
+
+
+
+                     CREATE SALE
+                         ▲
+             ┌───────────┴───────────┐
+             │                       │
+       Staff creates             Online order
+             │                       │
+             └───────────┬───────────┘
+                         ▼
+                  Sales Service
+                         │
+              ┌──────────┼──────────┐
+              ▼          ▼          ▼
+          Inventory    Payment     Customer
+
+
+
+
+
+
+
+                         BUSINESS SYSTEM
+                                │
+        ┌───────────────────────┼────────────────────────┐
+        │                       │                        │
+        ▼                       ▼                        ▼
+   FARM OPERATIONS          SALES & CRM              FINANCE
+        │                       │                        │
+   ┌────┼────┐             ┌────┼────┐              ┌────┼────┐
+   │    │    │             │    │    │              │    │    │
+Batch Health Inventory    Sale Customer Payment   Accounts Expenses
+   │    │    │             │    │    │
+   │    │    ├─ Stock      │    │    └─────────────┐
+   │    │    ├─ Reserve    │    └────────────────┐ │
+   │    ├────┼─ Mortality  │                     │ │
+   │    ├────┼─ Quarantine │                     │ │
+   │         └─ Treatment  │                     │ │
+   │                       │                     │ │
+   └───────────────────────┴─────────────────────┘ │
+                                                   │
+                         ┌─────────────────────────┘
+                         ▼
+                    ONLINE STORE
+                         │
+                 ┌───────┴────────┐
+                 │                │
+              Customer          Order
+                 │                │
+                 └───────┬────────┘
+                         ▼
+                   CORE SALES ENGINE
+
+
+
+
+############################################################################################
+ARCHITECHTURE
+
+                         ┌────────────────────────────┐
+                         │         USERS              │
+                         │                            │
+                         │ Staff / Managers           │
+                         │ Farm operators             │
+                         │ Customers                  │
+                         └─────────────┬──────────────┘
+                                       │
+                               HTTPS / Browser
+                                       │
+                         ┌─────────────▼───────────────┐
+                         │          NEXT.JS            │
+                         │                             │
+                         │ Admin application           │
+                         │ Online store                │
+                         │ Customer portal             │
+                         │ BFF / server-side API       │
+                         └─────────────┬───────────────┘
+                                       │
+                               Server-to-server
+                                       │
+                         ┌─────────────▼───────────────┐
+                         │          DJANGO             │
+                         │                             │
+                         │ Auth                        │
+                         │ Customers / CRM             │
+                         │ Catalog                     │
+                         │ Sales                       │
+                         │ Inventory                   │
+                         │ Farm operations             │
+                         │ Finance                     │
+                         │ Reporting                   │
+                         │ Notifications               │
+                         │ Audit                       │
+                         └─────────────┬───────────────┘
+                                       │
+                         ┌─────────────▼───────────────┐
+                         │       POSTGRESQL            │
+                         └─────────────────────────────┘
+                                       │
+                 ┌─────────────────────┼──────────────────────┐
+                 │                     │                      │
+                 ▼                     ▼                      ▼
+             Redis/Queue              S3                  Email/SMS
+             Cache/jobs              Files               notifications
+
+
+
+
+
+
+
+                          ONLINE STORE
+                               │
+                               ▼
+                         Django sales engine
+                               │
+                     ┌─────────┼─────────┐
+                     ▼         ▼         ▼
+                 Inventory   Customer   Finance
+
+
+
+############################################################################################
+BUSINESS DOMAIN MODEL
+
+
+
+                         BUSINESS
+                            │
+       ┌────────────────────┼────────────────────┐
+       │                    │                    │
+       ▼                    ▼                    ▼
+     FARM                 SALES                FINANCE
+       │                    │                    │
+       │                    │                    │
+    Batch                Sale                Account
+       │                    │                    │
+       ├─ Health            ├─ SaleItem       └─ Transaction
+       ├─ Mortality         ├─ Payment
+       ├─ Quarantine        └─ Reservation
+       ├─ Treatment
+       └─ Stock
+                              │
+                              ▼
+                           CUSTOMER
+                              │
+                              ▼
+                             CRM
+
+                    CATALOG / PRODUCTS
+                           │
+                           ▼
+                        INVENTORY
+
+
+
+
+############################################################################################
+
+
+                         ┌───────────────┐
+                         │   CUSTOMER    │
+                         └───────┬───────┘
+                                 │
+                       ┌─────────┴──────────┐
+                       │                    │
+                  OFFLINE SALES         ONLINE STORE
+                       │                    │
+                       └─────────┬──────────┘
+                                 ▼
+                              SALES
+                                 │
+                     ┌───────────┼────────────┐
+                     │           │            │
+                     ▼           ▼            ▼
+                 CUSTOMER     INVENTORY     PAYMENT
+                     │           │            │
+                     │           │            ▼
+                     │           │          FINANCE
+                     │           │
+                     │       ┌───┴─────────────┐
+                     │       │                 │
+                     │      BATCH          PRODUCTS
+                     │       │
+                     │  ┌────┼─────┐
+                     │  │    │     │
+                     │  ▼    ▼     ▼
+                     │ Health Mortality Quarantine
+                     │
+                     └──────────────┐
+                                    ▼
+                                 REPORTING
+                                    │
+                                    ▼
+                                DASHBOARD
+
+
+
+
+############################################################################################
+CORE ENTITIES V1
+
+
+                     CUSTOMER
+                        │
+                        │ 1:N
+                        ▼
+                       SALE
+                        │
+                     1:N│
+                        ▼
+                    SALE ITEM
+                     │       │
+                     │       └──────────► BATCH
+                     │
+                     └──────────────────► PRODUCT
+
+BATCH
+  │
+  ├── MortalityRecord
+  ├── QuarantineRecord
+  └── InventoryMovement
+
+SALE
+  │
+  └── Payment
+
+EVERY IMPORTANT CHANGE
+          │
+          ▼
+       AuditLog
+          │
+          └── User
+
+
+
+
+
+apps/
+│
+├── web(or UI or any befitting name)/
+│   ├── templates/
+│   │    ├── sales/
+│   │    ├── farms/
+│   │    ├── (app_templates)/
+│   │    └── base.html
+│   ├─── static/
+│   │    ├── js/
+│   │    └── css/
+│   ├── urls.py
+│   └── views.py
+│
+├── catalog/
+│
+├── farm/
+│   ├── models.py
+│   └── services/
+│       ├── mortality.py
+│       ├── quarantine.py
+│       └── batches.py
+│
+├── inventory/
+│   ├── models.py
+│   └── services/
+│       ├── stock.py
+│       └── availability.py
+│
+├── sales/
+│   ├── models.py
+│   └── services/
+│       ├── create_sale.py
+│       ├── confirm_sale.py
+│       ├── cancel_sale.py
+│       └── record_payment.py
+│
+└── audit/
+
+
+
+
+                        Django
+                          │
+       ┌──────────────────┼──────────────────┐
+       │                  │                  │
+       ▼                  ▼                  ▼
+   Customers            Catalog             Farm
+       │                  │                  │
+       │                  │                  ├── Batch
+       │                  │                  ├── Mortality
+       │                  │                  └── Quarantine
+       │                  │
+       └─────────┬────────┘
+                 ▼
+               Sales
+                 │
+           ┌─────┴──────┐
+           ▼            ▼
+        SaleItem      Payment
+           │
+           ▼
+       Inventory
+           │
+           ▼
+   InventoryMovement
+
+All important mutations
+           │
+           ▼
+       AuditLog
+           │
+           ▼
+          User
+
+
+
+
+AUTHENTICATION
+      ↓
+USER
+      │
+      ├───────────────► AUDIT
+      │
+      ▼
+CUSTOMER ─────► SALE ─────► PAYMENT
+                  │
+                  ▼
+              SALE ITEM
+                  │
+             PRODUCT + BATCH
+                        │
+                  ┌─────┴─────┐
+                  ▼           ▼
+              MORTALITY   QUARANTINE
+                  │
+                  └─────┬─────┘
+                        ▼
+                 INVENTORY MOVEMENTS
+
+
+
+
+
+
+
+
+
+
