@@ -19,7 +19,7 @@ from django.contrib import admin
 from django.urls import path, include
 
 urlpatterns = [
-    path("", include("frontend.urls", namespace="frontend")),
+    path("", include("web.urls", namespace="web")),
     path("auth/", include("users.urls", namespace="auth")),
     path("admin/", admin.site.urls),
 ]

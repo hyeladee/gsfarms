@@ -49,7 +49,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     # Defined apps
-    "frontend.apps.FrontendConfig",
+    "web.apps.WebConfig",
     "users.apps.UsersConfig",
 ]
 
@@ -141,6 +141,6 @@ MAILERS = {
 
 
 LOGIN_URL = "auth:login"
-LOGIN_REDIRECT_URL = "frontend:home"
+LOGIN_REDIRECT_URL = "web:home"
 LOGOUT_REDIRECT_URL = "auth:logout"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
