@@ -1,3 +1,10 @@
-fly.toml
 .git/
+.env
+.env.*
+.venv/
+**/__pycache__/
 *.sqlite3
+staticfiles/
+fly.toml
+Dockerfile
+.dockerignore
