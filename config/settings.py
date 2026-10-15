@@ -144,6 +144,28 @@ MAILERS = {
 }
 
 
+if DEBUG:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.console.EmailBackend",
+        },
+    }
+else:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": "smtp.resend.com",
+                "port": 587,
+                "username": "resend",
+                "password": os.getenv("RESEND_API_KEY", ""),
+                "use_tls": True,
+                "timeout": 10,
+            },
+        },
+    }
+
+
 LOGIN_URL = "auth:login"
 LOGIN_REDIRECT_URL = "web:home"
 LOGOUT_REDIRECT_URL = "auth:logout"
