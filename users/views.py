@@ -41,10 +41,12 @@ class PasswordChangeDoneView(v.PasswordChangeDoneView):
 
 class PasswordResetView(v.PasswordResetView):
     template_name = "auth/password_reset.html"
-    email_template_name = "auth/emails/password_reset_email.txt"
-    subject_template_name = "auth/emails/password_reset_subject.txt"
-    html_email_template_name = "auth/emails/password_reset_email.html"
     success_url = reverse_lazy("auth:password_reset_done")
+
+    subject_template_name = "auth/emails/password_reset_subject.txt"
+    email_template_name = "auth/emails/password_reset_email.txt"
+    html_email_template_name = "auth/emails/password_reset_email.html"
+    extra_email_context = {"site_name": "GS Farms"}
 
 
 class PasswordResetDoneView(v.PasswordResetDoneView):

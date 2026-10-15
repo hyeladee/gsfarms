@@ -19,7 +19,7 @@ class BaseSignUpView(CreateView):
 
         if self.subject_template_name and self.email_template_name and user.email:
             current_site = get_current_site(self.request)
-            context = {"user": user, "domain": current_site.domain, "protocol": "https" if self.request.is_secure() else "http"}
+            context = {"user": user, "site_name": "GS Farms", "domain": current_site.domain, "protocol": "https" if self.request.is_secure() else "http"}
 
             subject_text = render_to_string(self.subject_template_name, context).strip()
             plain_message = render_to_string(self.email_template_name, context)
