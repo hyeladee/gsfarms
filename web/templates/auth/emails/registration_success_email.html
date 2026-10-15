@@ -1,10 +1,11 @@
-Dear {{ user.first_name|default:user.username | capfirst }},
+<p>Dear {{ user.first_name|default:user.username | capfirst }},</p>
 
-You're welcome to GreenSalt Farms! Your account has been successfully created.
+<p>You're welcome to GreenSalt Farms! Your account has been successfully created.</p>
 
-You can now log in to your account at: {{ protocol }}://{{ domain }}{% url 'auth:login' %}
+<p>You can now log in to your account at: <a href="{{ protocol }}://{{ domain }}{% url 'auth:login' %}
+">{{ site_name }} login</a>.</p>
 
-If you have any questions or need assistance, please don't hesitate to contact us.
+<p>If you have any questions or need assistance, please don't hesitate to contact us.</p>
 
 Best regards,
 GreenSalt Farms
