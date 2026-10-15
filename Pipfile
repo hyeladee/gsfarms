@@ -9,6 +9,7 @@ python-dotenv = "*"
 dj-database-url = "*"
 psycopg = {extras = ["binary"], version = "*"}
 gunicorn = "*"
+whitenoise = "*"
 
 [dev-packages]
 

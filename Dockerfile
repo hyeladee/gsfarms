@@ -14,7 +14,7 @@ RUN useradd -r -m -s /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY . .
-# RUN python manage.py collectstatic --noinput
+RUN python manage.py collectstatic --noinput
 USER app
 EXPOSE 8000
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--threads", "4", "--worker-tmp-dir", "/dev/shm", "config.wsgi:application"]
