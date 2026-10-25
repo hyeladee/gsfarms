@@ -137,12 +137,13 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+"""
 MAILERS = {
     "default": {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
-
+"""
 
 if DEBUG:
     MAILERS = {
@@ -155,10 +156,10 @@ else:
         "default": {
             "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
             "OPTIONS": {
-                "host": "smtp.resend.com",
-                "port": 587,
-                "username": "resend",
-                "password": os.getenv("RESEND_API_KEY", ""),
+                "host": os.getenv("EMAIL_HOST"),
+                "port": os.getenv("EMAIL_PORT"),
+                "username": os.getenv("EMAIL_ACCOUNT_ID"),
+                "password": os.getenv("EMAIL_API_KEY"),
                 "use_tls": True,
                 "timeout": 10,
             },
@@ -166,10 +167,12 @@ else:
     }
 
 
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
+
+
 LOGIN_URL = "auth:login"
 LOGIN_REDIRECT_URL = "web:home"
 LOGOUT_REDIRECT_URL = "auth:logout"
-DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
 
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
