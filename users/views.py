@@ -12,6 +12,7 @@ class LoginView(v.LoginView):
 
 class LogoutView(v.LogoutView):
     template_name = "auth/logged_out.html"
+    http_method_names = ["get", "post", "options"]
 
 
 class SignUpView(BaseSignUpView):
