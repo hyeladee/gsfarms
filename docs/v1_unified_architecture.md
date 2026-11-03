@@ -35,28 +35,32 @@ The system models real business **events** (a sale, a mortality, a payment), not
 
 A view: validates HTTP-level input (types, required fields), calls one service function with plain primitives (IDs, strings, decimals, dates — never ORM objects passed across the boundary carelessly), and either redirects/renders success or catches the service's validation error and re-renders with that message. The view does **not** re-implement any check the service already performs (e.g. a view must not pre-check "is there enough stock" before calling `confirm_sale` — that check belongs to the service, and duplicating it invites drift between the two). This is deliberate: the service is the single place a rule is enforced, so the view can never be an alternate path that skips it.
 
-The same goes for permissions: the view never decides who is allowed to do an action. The service does, as its very first step (§2.9, §3.4). A view may hide a button the user is not allowed to use, but that is only a convenience; the real protection is in the service. Views handle two kinds of failure differently: a validation error becomes a message on the form, and a `PermissionDenied` becomes a 403 page.
+The same goes for permissions: the view never decides who is allowed to do an action. The service does, as its very first step (§2.3, §3.4). A view may hide a button the user is not allowed to use, but that is only a convenience; the real protection is in the service. Views handle two kinds of failure differently: a validation error becomes a message on the form, and a `PermissionDenied` becomes a 403 page.
 
 ---
 
 ## 2. Cross-Cutting Principles (apply to every app)
 
+### 2.1 Core Principles
+
+These eight principles apply to every app. Other parts of this document refer to them as "principle 1" to "principle 8".
+
 1. **One source of truth.** The database, through Django models and service functions, is the sole authority for prices, totals, balances, quantities, and payment status. The UI never computes or is trusted for any of these.
 2. **Events, not counters.** State changes are new records (a movement, a payment, a transaction), never in-place mutation of a running total.
 3. **Derive, don't store.** Customer balances, sale totals/status, batch stock levels, and account balances are computed at read time from underlying records, not persisted redundantly (unless a later, specific performance need justifies a cache — which would then be documented as denormalization of a derived value, not a new source of truth).
 4. **No destructive deletes on posted records.** `Sale`, `SaleReturn`, `SaleAdjustment`, `Payment`, `FinancialTransaction`, `BirdMovement`, `MortalityRecord`, `QuarantineEvent`, `Expense`, `Transfer` are never hard-deleted once posted. A mistake is fixed with a new compensating entry, by voiding a payment, refund, return, adjustment, expense, transfer or mortality record (principle 8), or, for a sale, by cancelling it. The only rows ever deleted are the lines of a `DRAFT` sale (`remove_sale_item`), which have not touched stock or money.
-5. **Atomicity.** Every multi-step business operation runs inside one `transaction.atomic()` block, start to finish, including any cross-app service calls it makes and its audit call (see §2.7).
+5. **Atomicity.** Every multi-step business operation runs inside one `transaction.atomic()` block, start to finish, including any cross-app service calls it makes and its audit call (see §2.2).
 6. **Attribution.** Every mutating action carries the acting user (`created_by` / `received_by`). All such FKs use `on_delete=PROTECT` so history can never be orphaned by a user deletion.
-7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, creating a quarantine record) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** when one operation needs several locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write.
+7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** when one operation needs several locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write.
 8. **Correction, not silent edit.** An incorrect historical entry is fixed with a compensating entry (e.g. `+5` reversing a mistaken `-5`), never by editing the original row. **Voiding follows the same rule:** the original row stays, is marked `VOIDED` with who, when and why, and the reversing entries are new rows. The void marker is the only thing ever changed on a posted row. The reversing entries carry the date the void is done, never the date of the original, so a closed period is never changed.
 
-### 2.7 The Atomic-Audit Rule
+### 2.2 The Atomic-Audit Rule
 
 **Every service function that mutates data also calls `audit.services.log_event()`, and that call is inside the same `transaction.atomic()` block as the mutation — never after it, never in a separate transaction, never conditionally skipped.**
 
-`log_event()` does not open its own transaction; it participates in whichever atomic block its caller is already inside. Because Django's `transaction.atomic()` blocks nest and roll back together, this means: if the business write fails, no audit row is created; if the audit write fails, the business write rolls back too. There is no code path where a mutation persists without its audit entry, or vice versa. This is a structural property of every mutating service in this document, not a per-function reminder — §7 (`audit`) states it once and it governs every service listed in §§3–6.
+`log_event()` does not open its own transaction; it participates in whichever atomic block its caller is already inside. Because Django's `transaction.atomic()` blocks nest and roll back together, this means: if the business write fails, no audit row is created; if the audit write fails, the business write rolls back too. There is no code path where a mutation persists without its audit entry, or vice versa. This is a structural property of every mutating service in this document, not a per-function reminder — §8 (`audit`) provides the one function that makes it true, and the rule governs every mutating service listed in §§3–7.
 
-### 2.9 The Authorization Rule
+### 2.3 The Authorization Rule
 
 **Every user-facing service that mutates data checks permission first, before it opens a transaction, takes a lock, or writes anything.**
 
@@ -66,11 +70,11 @@ The same goes for permissions: the view never decides who is allowed to do an ac
 - Only the outermost service checks. Internal functions that other services call (`post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine`, `audit.log_event`, `audit_user_session`) do not check permission themselves. They are internal and are never called from views.
 - Every mutating service takes the acting user as a required argument named `user`.
 
-### 2.10 Validation & Guardrails
+### 2.4 Validation & Guardrails
 
-This is the one list of limits that keeps odd data out. Each service enforces them first (so the user gets a clear message), and the database enforces the structural ones again as a second line of defence (§2.10.5). Anything not listed here is not allowed to be looser than what the individual service says.
+This is the one list of limits that keeps odd data out. Each service enforces them first (so the user gets a clear message), and the database enforces the structural ones again as a second line of defence (§2.4.5). Anything not listed here is not allowed to be looser than what the individual service says.
 
-#### 2.10.1 Values and text
+#### 2.4.1 Values and text
 - **Money** is `Decimal`, never a float. Every money column is `max_digits=14, decimal_places=2`. An amount typed with more than 2 decimal places is refused, never rounded. Payments, refunds, expenses, transfers and adjustments must be `> 0`. Discount, `unit_price` and `opening_balance` must be `>= 0`.
 - **Quantities** are whole numbers. Every single entry (a movement, a sale line, a return line, a quarantine, a mortality) is between `1` and `1,000,000` (`MAX_QTY`). `adjust_stock` uses the same limit on its absolute value.
 - **Text** is trimmed before it is checked. Required text cannot be blank. Every `reason`, `void_reason` and `cancel_reason` must be at least 3 characters.
@@ -78,7 +82,7 @@ This is the one list of limits that keeps odd data out. Each service enforces th
 - **Codes are compared ignoring upper/lower case.** `sku` and batch `code` are saved in capitals. Financial account names and emails are compared ignoring case.
 - **Unknown IDs** (a batch, sale, customer or account that does not exist) are a validation error shown to the user, never a server error.
 
-#### 2.10.2 Dates
+#### 2.4.2 Dates
 - **Business time zone** is `Africa/Lagos`. "Today" always means today in that zone. Dates are plain dates; times are stored with a time zone.
 - **Money and sales dates are set by the system, never typed in.** A sale gets its `date` on the day it is confirmed. Payments, refunds, expenses, transfers, reversals, adjustments, cancellations and voids all carry today's date. This is what stops a closed period from ever changing (§7.4).
 - **Farm events may be dated by the user**, because they move no money. They follow one rule set, controlled by one setting, `FARM_BACKDATE_DAYS` (default 7):
@@ -94,7 +98,7 @@ This is the one list of limits that keeps odd data out. Each service enforces th
 
 - Reversals, voids and system-made events (for example the quarantine started by a return) use today's date, except where noted (a return's quarantine uses the return's date).
 
-#### 2.10.3 Allowed status changes
+#### 2.4.3 Allowed status changes
 Anything not in these tables is refused. A status never changes to itself (that would only add a meaningless audit row).
 
 | Record | Allowed changes |
@@ -104,10 +108,10 @@ Anything not in these tables is refused. A status never changes to itself (that 
 | `Payment`, `SaleReturn`, `SaleAdjustment`, `Expense`, `Transfer`, `MortalityRecord` | `POSTED → VOIDED`. `VOIDED` is final, and a record is voided only once |
 | `Product`, `FinancialAccount` | `is_active` can be switched either way. An account can be deactivated only when its balance is `0` |
 
-**Batch status now gates selling** (this replaces the earlier "status is only a label"): a sale line can only be added to, and a sale can only be confirmed from, an `ACTIVE` batch of an active product. Mortality, quarantine, returns and stock adjustments are allowed on a batch in any status, because birds that exist must always be recordable.
+**Batch status gates selling:** a sale line can only be added to, and a sale can only be confirmed from, an `ACTIVE` batch of an active product. Mortality, quarantine, returns and stock adjustments are allowed on a batch in any status, because birds that exist must always be recordable.
 
-#### 2.10.4 Things that must always be true
-These are the facts the integrity check (§2.10.8) looks for. A test and the check use this same list.
+#### 2.4.4 Things that must always be true
+These are the facts the integrity check (§2.4.8) looks for. A test and the check use this same list.
 
 - **Stock.** For every batch: `live_quantity >= 0`, `quarantined_quantity >= 0`, `available_quantity >= 0`, and `available_quantity <= live_quantity`. Every quarantine incident has `quarantine_remaining >= 0`. Every `RELEASE`, `DIED` and `VOID` event is on the same batch as the `START` it points to. Each batch has exactly one `INITIAL` movement, equal to `initial_quantity`. Every `DIED` event points at a `POSTED` mortality record of the same batch and the same quantity (so a mortality recorded from quarantine can never be voided while its `DIED` event stands).
 - **Sales and stock.** A `DRAFT` sale has no movements. A `CONFIRMED` sale has exactly one `SALE` movement per item. A `CANCELLED` sale that was confirmed has one `SALE` and one `SALE_REVERSAL` per item. A `CONFIRMED` sale has `total > 0`, and `discount <= subtotal`. A `CANCELLED` sale has `net_paid == 0` and no `POSTED` return or adjustment.
@@ -116,9 +120,9 @@ These are the facts the integrity check (§2.10.8) looks for. A test and the che
 - **Reversals.** Every `VOIDED` payment, refund or expense has exactly one reversal, and every voided transfer has exactly two. Every reversal has the same account and amount as the transaction it reverses, the opposite direction, and is used by only one void.
 - **Users.** At least one active user holds the `Admin` role.
 - **Audit.** Every row of an auditable model has a matching audit entry, and every voided row has a `VOID` entry.
-- **Warning only:** an account balance below zero. Voids are allowed to cause it (§2.10.7), so it is reported, not treated as damage.
+- **Warning only:** an account balance below zero. Voids are allowed to cause it (§2.4.7), so it is reported, not treated as damage.
 
-#### 2.10.5 Protecting the data from side doors
+#### 2.4.5 Protecting the data from side doors
 - **Ledgers cannot be changed.** `BirdMovement`, `QuarantineEvent`, `FinancialTransaction` and `AuditLog` refuse every update and delete: saving an existing row, deleting a row, and the bulk `update()`, `delete()` and `bulk_update()` all raise an error.
 - **Void-marker models can change only their void fields.** `MortalityRecord`, `Payment`, `Expense`, `Transfer`, `SaleReturn` and `SaleAdjustment` can change only `status`, `voided_by`, `voided_at` and `void_reason`, and only through their void service. They can never be deleted. `Sale` and `SaleItem` change only while `DRAFT`, through the draft services.
 - **Django admin is read-only** for every business model. Nothing is added, edited or deleted there. Users and roles are managed through the `users` services.
@@ -132,18 +136,18 @@ These are the facts the integrity check (§2.10.8) looks for. A test and the che
   - Unique (ignoring case): `sku`, batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **A direct write that skips a service is a defect**, found by code review and by the integrity check, never something to work around.
 
-#### 2.10.6 Double-submit protection
+#### 2.4.6 Double-submit protection
 A double click or a retry on a slow connection must never post the same thing twice. Every service that creates a record takes one extra optional argument, `request_key`, a random unique value made when the form is shown and sent with the form. The services are: `create_draft_sale`, `record_mortality`, `quarantine_stock`, `release_quarantine`, `adjust_stock`, `record_return`, `record_sale_adjustment`, `record_customer_payment`, `record_refund`, `record_expense`, `execute_transfer`.
 - The key is saved on the record it creates (a nullable, unique `request_key` column on `Sale`, `MortalityRecord`, `QuarantineEvent`, `BirdMovement` (manual adjustments only), `SaleReturn`, `SaleAdjustment`, `Payment`, `Expense` and `Transfer`).
 - If the key is already saved, the service returns the record that already exists and writes nothing, so there is no second record and no second audit entry. If another request wins a race, the unique column makes the loser do the same.
 - Voids need no key: a second void of the same record is already refused because the record is no longer `POSTED`.
 - Customers, products, batches and accounts need no key: their unique codes and names already refuse a duplicate.
 
-#### 2.10.7 No overdraft
+#### 2.4.7 No overdraft
 A new `OUT` entry (a refund, an expense, or the source side of a transfer) is refused when it would take its account below zero. The balance is checked while the account row is locked (`acquire_account_lock`), so two requests cannot both spend the same money. Voids are exempt: they are corrections and are never blocked by a balance, so a balance can go below zero through a void. The integrity check reports that as a warning.
 
-#### 2.10.8 Integrity check
-`check_integrity` is a read-only management command that tests everything in §2.10.4 against the real data and prints each problem it finds. It exits with an error when it finds one. It never repairs anything on its own. It runs after every deploy and every night. A report with no problems is part of the acceptance test (§10).
+#### 2.4.8 Integrity check
+`check_integrity` is a read-only management command that tests everything in §2.4.4 against the real data and prints each problem it finds. It exits with an error when it finds one. It never repairs anything on its own. It runs after every deploy and every night. A report with no problems is part of the acceptance test (§10).
 
 ---
 
@@ -153,7 +157,10 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 
 ### 3.1 Data Model
 
-**`User`** — a custom-overridden subclass or proxy of Django's base identity model.
+**`User`** — a custom user model: a subclass of Django's `AbstractUser`, set as `AUTH_USER_MODEL` before the first migration is ever run. A proxy of the built-in user is not enough, because it does not change the table.
+- V1 adds no extra fields. The model exists so fields and constraints can be added later without rebuilding the user table and every table that points at it.
+- `email` is required and unique, ignoring upper/lower case, enforced by the database (not only by a form).
+- Every other app refers to the user through `settings.AUTH_USER_MODEL` (and `get_user_model()` in code), never by importing a user class directly.
 - Enforces an immutable relation constraint (`on_delete=PROTECT`) on every downstream transactional model that references it (Sales, Payments, MortalityRecords, etc.), so operational history can never be orphaned.
 
 ### 3.2 Services (`users/services.py`)
@@ -371,12 +378,12 @@ Hard deletion is blocked if referenced by any historical record (`on_delete=PROT
 |---|---|---|
 | code | CharField | unique (ignoring case), saved in capitals, 40 characters at most |
 | product | ForeignKey → `Product` | required, `PROTECT` |
-| start_date | DateField | required. Not after today, unless the batch is `PLANNED` (§2.10.2) |
+| start_date | DateField | required. Not after today, unless the batch is `PLANNED` (§2.4.2) |
 | initial_quantity | PositiveIntegerField | `1` to `1,000,000` |
-| status | Choices | `PLANNED`, `ACTIVE`, `COMPLETED`, `CANCELLED`; default `ACTIVE`. Allowed changes in §2.10.3. Only an `ACTIVE` batch can be sold from |
+| status | Choices | `PLANNED`, `ACTIVE`, `COMPLETED`, `CANCELLED`; default `ACTIVE`. Allowed changes in §2.4.3. Only an `ACTIVE` batch can be sold from |
 | notes | TextField | — |
 
-**`BirdMovement`** *(the ledger — this is the canonical name; earlier drafts called it `InventoryMovement`, same concept)*
+**`BirdMovement`** *(the bird-movement ledger)*
 
 | Field | Type | Notes |
 |---|---|---|
@@ -385,7 +392,7 @@ Hard deletion is blocked if referenced by any historical record (`on_delete=PROT
 | type | Choices | `INITIAL`, `SALE`, `SALE_REVERSAL`, `RETURN`, `RETURN_REVERSAL`, `MORTALITY`, `MORTALITY_REVERSAL`, `ADJUSTMENT` |
 | reference_id | PositiveIntegerField | link to the record that caused the movement. Which record it is depends on `type` (table below) |
 | date | DateField | required. The business date of the event, given by the calling service (table below). It is different from `created_at`, the moment the row was written. Stock reports for a past date use `date` |
-| request_key | UUIDField | nullable, unique. Used only by manual `adjust_stock` entries (§2.10.6) |
+| request_key | UUIDField | nullable, unique. Used only by manual `adjust_stock` entries (§2.4.6) |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
@@ -409,7 +416,7 @@ What each movement type means:
 
 What `date` holds for each type: `INITIAL` the batch `start_date`; `SALE` the sale `date`; `RETURN` the return `date`; `MORTALITY` the mortality `date`; `ADJUSTMENT` the date given to `adjust_stock` (default today); `SALE_REVERSAL`, `RETURN_REVERSAL` and `MORTALITY_REVERSAL` today.
 
-**`QuarantineEvent`** *(an append-only ledger, like `BirdMovement`. It replaces the earlier single `QuarantineRecord` with a status field.)*
+**`QuarantineEvent`** *(an append-only ledger, like `BirdMovement`)*
 
 | Field | Type | Notes |
 |---|---|---|
@@ -417,10 +424,10 @@ What `date` holds for each type: `INITIAL` the batch `start_date`; `SALE` the sa
 | type | Choices | `START`, `RELEASE`, `DIED`, `VOID` |
 | quantity | PositiveIntegerField | `> 0` |
 | origin | ForeignKey → `QuarantineEvent` (itself) | empty for `START`. Required for `RELEASE`, `DIED` and `VOID`, and must point to a `START` event of the same batch |
-| date | DateField | required. Follows the farm-event date rule (§2.10.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `VOID` uses today |
+| date | DateField | required. Follows the farm-event date rule (§2.4.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `VOID` uses today |
 | reason | TextField | filled on `START`, e.g. "Returned: sale S-0042" |
 | reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord` |
-| request_key | UUIDField | nullable, unique. Used only by a manual `START` and by `RELEASE` (§2.10.6) |
+| request_key | UUIDField | nullable, unique. Used only by a manual `START` and by `RELEASE` (§2.4.6) |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
@@ -433,11 +440,11 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 |---|---|---|
 | batch | ForeignKey → `Batch` | required |
 | quantity | PositiveIntegerField | `1` to `1,000,000` |
-| date | DateField | required. Follows the farm-event date rule (§2.10.2) |
+| date | DateField | required. Follows the farm-event date rule (§2.4.2) |
 | cause | TextField | nullable, 500 characters at most |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED` |
 | voided_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when voided |
 | voided_at | DateTimeField | nullable; set when voided |
@@ -467,11 +474,11 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 - **Permission:** none. Internal, callable only from other services.
 - Executes a `select_for_update()` query on the target batch inside the caller's transaction.
 - Purpose: prevents racing double-allocations or overselling under concurrent requests. Called by any service that is about to check-then-consume `available_quantity` (`confirm_sale` in `sales`, `quarantine_stock` here) — the lock, the check, and the write all happen inside one transaction so no second request can slip in between the check and the write.
-- Refuses to run outside a transaction (§2.10.5).
+- Refuses to run outside a transaction (§2.4.5).
 
 **`create_batch(product_id, code, initial_qty, start_date, user, notes=None, status="ACTIVE")`**
 - **Permission:** `farm.add_batch`
-- **Preconditions:** the product exists and is active; `code` is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.10.2 (a future date needs `PLANNED`).
+- **Preconditions:** the product exists and is active; `code` is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.4.2 (a future date needs `PLANNED`).
 - **(Atomic)** Creates the `Batch` row → calls `post_bird_movement(type=INITIAL, quantity=+initial_qty, date=start_date)` → logs to `audit`.
 - A `PLANNED` batch already counts its birds as live, but nothing can be sold from it until it is moved to `ACTIVE`.
 
@@ -481,7 +488,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`start_quarantine(batch_id, qty, reason, reference_id, date, user)`**
 - **Permission:** none. Internal. Called by `quarantine_stock` (after its permission check) and by `sales.record_return`.
-- **(Atomic & Locked)** Acquires the batch lock → validates `1 <= qty <= MAX_QTY`, `qty <= available_quantity`, `reason` is given, and `date` follows §2.10.2 → writes a `START` event → logs to `audit`.
+- **(Atomic & Locked)** Acquires the batch lock → validates `1 <= qty <= MAX_QTY`, `qty <= available_quantity`, `reason` is given, and `date` follows §2.4.2 → writes a `START` event → logs to `audit`.
 - `reference_id` is empty for a manual quarantine, and the `SaleReturnItem` for returned birds.
 - Does **not** create a `BirdMovement` — the birds are still physically alive, just temporarily unavailable for sale. This is what keeps `live_quantity` and `available_quantity` as two genuinely distinct figures.
 - It exists so that a service can start a quarantine without calling another service's public entry point, and without the caller needing the `farm.quarantine_stock` permission.
@@ -493,18 +500,18 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`release_quarantine(start_event_id, qty, user, date=None, request_key=None)`**
 - **Permission:** `farm.release_quarantine`
-- **(Atomic & Locked)** Acquires the batch lock → checks that the event is a `START` → validates `qty > 0`, `qty <= quarantine_remaining(start_event)`, and that `date` (default today) follows §2.10.2 and is not before the date of the `START` → writes a `RELEASE` event with `origin = start_event` → logs to `audit`.
+- **(Atomic & Locked)** Acquires the batch lock → checks that the event is a `START` → validates `qty > 0`, `qty <= quarantine_remaining(start_event)`, and that `date` (default today) follows §2.4.2 and is not before the date of the `START` → writes a `RELEASE` event with `origin = start_event` → logs to `audit`.
 - Does not create a `BirdMovement` — those birds were already counted as live; release only changes the derived `available_quantity`.
 - Partial releases need no special handling: each one is one more `RELEASE` event.
 
 **`record_mortality(batch_id, qty, date, user, cause=None, from_quarantine_id=None, request_key=None)`**
 - **Permission:** `farm.record_mortality`
-- **(Atomic & Locked)** Acquires the batch lock, checks `1 <= qty <= MAX_QTY` and that `date` follows §2.10.2, then one of two cases:
+- **(Atomic & Locked)** Acquires the batch lock, checks `1 <= qty <= MAX_QTY` and that `date` follows §2.4.2, then one of two cases:
   - **Normal (birds that were not in quarantine):** validates `qty <= available_quantity`. Birds in quarantine are not counted here. If the dead birds were in quarantine, use the option below, so that quarantine and stock stay correct.
   - **From quarantine (`from_quarantine_id` is the `START` event):** validates that the event is a `START` **on this same batch** (a quarantine incident of another batch is refused), and that `qty <= quarantine_remaining(start_event)`.
 - In both cases: creates the `MortalityRecord` → if from quarantine, writes the `DIED` event first (`origin` = the `START`, `reference_id` = the mortality record, `date` = the mortality date) → calls `post_bird_movement(type=MORTALITY, quantity=-qty, reference_id=mortality_record.id, date=date)` → logs to `audit`. Everything is one transaction. The `DIED` event goes first so that stock never passes through a negative figure.
 - Effect on stock: a normal mortality lowers `live_quantity` and `available_quantity`. A mortality from quarantine lowers `live_quantity` and `quarantined_quantity` by the same amount, so `available_quantity` does not change.
-- This changes the earlier rule "mortality cannot exceed live stock". The limit is now the available stock (or the chosen quarantine incident), which also stops dead birds being double-counted.
+- The limit is the available stock (or the chosen quarantine incident), not the live stock. This stops dead birds being counted twice.
 
 **`void_mortality(mortality_id, reason, user)`**
 - **Permission:** `farm.void_mortality`
@@ -530,14 +537,14 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`change_batch_status(batch_id, new_status, user)`**
 - **Permission:** `farm.change_batch`
-- Moves a batch along the changes allowed in §2.10.3. `COMPLETED` and `CANCELLED` are final. Moving to `ACTIVE` needs a `start_date` not after today; moving to `COMPLETED` needs nothing left to sell (`available_quantity == 0`, nothing in quarantine); moving to `CANCELLED` needs that no confirmed sale uses the batch. A change to the same status is refused.
+- Moves a batch along the changes allowed in §2.4.3. `COMPLETED` and `CANCELLED` are final. Moving to `ACTIVE` needs a `start_date` not after today; moving to `COMPLETED` needs nothing left to sell (`available_quantity == 0`, nothing in quarantine); moving to `CANCELLED` needs that no confirmed sale uses the batch. A change to the same status is refused.
 - Status gates selling: only an `ACTIVE` batch can be sold from (`add_sale_item`, `confirm_sale`). Mortality, quarantine, returns and stock adjustments work on a batch in any status.
 - Atomic + audited.
 
 **`adjust_stock(batch_id, signed_qty, reason, user, date=None, request_key=None)`**
 - **Permission:** `farm.adjust_stock`
 - Manual stock correction, such as a recount or a compensating entry.
-- **(Atomic & Locked)** Acquires the batch lock → validates `signed_qty` is nonzero with an absolute value of at most `MAX_QTY`, `reason` is given, `date` (default today) follows §2.10.2, and that a negative adjustment would not push `available_quantity` below zero → calls `post_bird_movement(type=ADJUSTMENT)` with `reason` in the notes → logs to `audit`.
+- **(Atomic & Locked)** Acquires the batch lock → validates `signed_qty` is nonzero with an absolute value of at most `MAX_QTY`, `reason` is given, `date` (default today) follows §2.4.2, and that a negative adjustment would not push `available_quantity` below zero → calls `post_bird_movement(type=ADJUSTMENT)` with `reason` in the notes → logs to `audit`.
 
 ### 5.4 Explicitly excluded from V1
 Health tracking (symptoms, treatments, diagnoses, medication) is out of scope. Only mortality and quarantine are tracked. This can be layered onto the same batch/movement architecture later without a redesign.
@@ -556,16 +563,16 @@ Health tracking (symptoms, treatments, diagnoses, medication) is out of scope. O
 |---|---|---|
 | sale_number | CharField | unique. Made by the system from the sale's own id when the draft is created (for example `S-000042`), never typed in and never reused |
 | customer | ForeignKey → `crm.Customer` | required, `PROTECT` |
-| date | DateField | empty while `DRAFT`. Set by the system on the day the sale is confirmed (§2.10.2), never typed in |
+| date | DateField | empty while `DRAFT`. Set by the system on the day the sale is confirmed (§2.4.2), never typed in |
 | channel | Choices | `DIRECT`, `PHONE`, `WHATSAPP`, `ONLINE` |
-| status | Choices | `DRAFT`, `CONFIRMED`, `CANCELLED`. Allowed changes in §2.10.3 |
+| status | Choices | `DRAFT`, `CONFIRMED`, `CANCELLED`. Allowed changes in §2.4.3 |
 | discount | DecimalField | default `0.00`, `>= 0`, and never more than the subtotal |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | confirmed_at | DateTimeField | nullable; set when confirmed |
 | cancelled_at | DateTimeField | nullable; set when cancelled |
 | cancelled_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when cancelled |
 | cancel_reason | TextField | nullable; required when cancelled |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 
 `status` (lifecycle: draft/confirmed/cancelled) is deliberately kept separate from **payment status** (derived from money — §6.2). They are never the same field. Refunds and returns follow the same idea: a sale can be partly refunded and partly returned, so these appear as derived labels (`refund_status`, `return_status`, §6.2) and never as extra values of `status`.
 
@@ -586,12 +593,12 @@ Health tracking (symptoms, treatments, diagnoses, medication) is out of scope. O
 | Field | Type | Notes |
 |---|---|---|
 | sale | ForeignKey → `Sale` | `related_name="returns"`, `PROTECT` |
-| date | DateField | required. Follows the farm-event date rule (§2.10.2) and is not before the sale `date` |
+| date | DateField | required. Follows the farm-event date rule (§2.4.2) and is not before the sale `date` |
 | reason | TextField | required |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED` |
 | voided_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when voided |
 | voided_at | DateTimeField | nullable; set when voided |
@@ -617,7 +624,7 @@ Returned birds always go back to the batch they were sold from (the sale item's 
 | sale_return | ForeignKey → `SaleReturn` | nullable, `related_name="adjustments"`. **Required** when `reason` is `RETURNED_BIRDS`; optional for the other reasons. Must belong to the same sale and be `POSTED` |
 | notes | TextField | required: say what is being waived or credited, and why |
 | date | DateField | set by the system (today), never typed in |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED`. Only `POSTED` adjustments count in any figure (§6.2) |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
@@ -713,7 +720,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 **`record_return(sale_id, items, date, reason, user, notes=None)`**
 - **Permission:** `sales.record_return`
 - **Input:** `items` is a list of (`sale_item_id`, `qty`) pairs. `reason` is required.
-- **Preconditions:** the sale is `CONFIRMED`; `items` is not empty; **no `sale_item_id` appears twice** in the list (two lines for the same item could each pass alone and together return more than was sold); every `sale_item_id` belongs to this sale; each `1 <= qty <= returnable_quantity(item)`; `date` follows §2.10.2 and is not before the sale `date`.
+- **Preconditions:** the sale is `CONFIRMED`; `items` is not empty; **no `sale_item_id` appears twice** in the list (two lines for the same item could each pass alone and together return more than was sold); every `sale_item_id` belongs to this sale; each `1 <= qty <= returnable_quantity(item)`; `date` follows §2.4.2 and is not before the sale `date`.
 - **(Atomic & Locked)**
   1. Locks the `Sale` row and validates the input.
   2. Acquires the batch locks for the affected batches (ascending batch id).
@@ -781,7 +788,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 | account | ForeignKey → `FinancialAccount` | required, `PROTECT` |
 | direction | Choices | `IN`, `OUT` |
 | amount | DecimalField | `> 0` |
-| date | DateField | set by the system (today), never typed in (§2.10.2) |
+| date | DateField | set by the system (today), never typed in (§2.4.2) |
 | type | Choices | `CUSTOMER_PAYMENT`, `CUSTOMER_REFUND`, `EXPENSE`, `TRANSFER`, `REVERSAL` |
 | reverses | OneToOneField → `FinancialTransaction` (itself) | nullable. Set only on a `REVERSAL`: points to the original transaction it cancels. An original can be reversed only once |
 | reference | CharField | — |
@@ -801,7 +808,7 @@ Direction and type always go together: `CUSTOMER_PAYMENT` is `IN`; `CUSTOMER_REF
 | method | Choices | `CASH`, `BANK`, `POS`. Must equal the `type` of the account used |
 | notes | TextField | for a refund, record the reason |
 | received_by | ForeignKey → `users.User` | required, `PROTECT`. The user who recorded it (for a refund, the user who paid it out) |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED` |
 | voided_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when voided |
 | voided_at | DateTimeField | nullable; set when voided |
@@ -816,7 +823,7 @@ A `REVERSAL` transaction is the mirror image of the one it cancels: same account
 | financial_transaction | OneToOneField → `FinancialTransaction` | required — the one `OUT` transaction this expense represents |
 | category | Choices | `FEED`, `TRANSPORTATION`, `HEALTH`, `UTILITIES`, `CONSUMABLES`, `RENT`, `WAGES`, `OTHER` |
 | batch | ForeignKey → `farm.Batch` | nullable |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | notes | TextField | — |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED` |
 | voided_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when voided |
@@ -829,7 +836,7 @@ A `REVERSAL` transaction is the mirror image of the one it cancels: same account
 |---|---|---|
 | source_transaction | OneToOneField → `FinancialTransaction` | `related_name="out_transfer"` |
 | destination_transaction | OneToOneField → `FinancialTransaction` | `related_name="in_transfer"` |
-| request_key | UUIDField | nullable, unique (§2.10.6) |
+| request_key | UUIDField | nullable, unique (§2.4.6) |
 | notes | TextField | — |
 | status | Choices | `POSTED`, `VOIDED`; default `POSTED` |
 | voided_by | ForeignKey → `users.User` | nullable, `PROTECT`; set when voided |
@@ -841,13 +848,13 @@ Transfers move money between the business's own accounts — they are never reve
 ### 7.2 Derived Properties (not stored)
 
 - **`account_current_balance`** = `opening_balance + SUM(amount for transaction in account.transactions where direction == IN) − SUM(amount for transaction in account.transactions where direction == OUT)`. This counts every transaction, including voided ones and their `REVERSAL` rows, which cancel each other out.
-- **No overdraft:** a new refund, expense or transfer is refused if it would take the balance below zero (§2.10.7). Only a void can cause a negative balance, and the integrity check reports it as a warning.
+- **No overdraft:** a new refund, expense or transfer is refused if it would take the balance below zero (§2.4.7). Only a void can cause a negative balance, and the integrity check reports it as a warning.
 
 ### 7.3 Services (`finance/services.py`)
 
 **`acquire_account_lock(account_ids)`**
 - **Permission:** none. Internal, callable only from other services in `finance`.
-- Locks the given account rows (`select_for_update`) in ascending account id, inside the caller's transaction. Refuses to run outside a transaction. Used by `record_refund`, `record_expense` and `execute_transfer`, so the balance check and the write cannot be split by another request (§2.10.7).
+- Locks the given account rows (`select_for_update`) in ascending account id, inside the caller's transaction. Refuses to run outside a transaction. Used by `record_refund`, `record_expense` and `execute_transfer`, so the balance check and the write cannot be split by another request (§2.4.7).
 
 **`record_customer_payment(sale_id, amount, account_id, method, user)`**
 - **Permission:** `finance.add_payment`
@@ -863,7 +870,7 @@ Transfers move money between the business's own accounts — they are never reve
 - Full or partial: `amount` can be any amount up to what the customer has paid and has not yet been refunded. Several partial refunds are allowed until `net_paid` reaches 0.
 - **(Atomic)**
   1. Locks the `Sale` row and checks it is `CONFIRMED`.
-  2. Locks the account (`acquire_account_lock`) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.10.7).
+  2. Locks the account (`acquire_account_lock`) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.4.7).
   3. Creates a `FinancialTransaction` (`direction=OUT`, `type=CUSTOMER_REFUND`).
   4. Creates the child `Payment` row (`type=REFUND`) tied to that transaction.
   5. Logs to `audit`.
@@ -883,13 +890,13 @@ Transfers move money between the business's own accounts — they are never reve
 
 **`record_expense(amount, account_id, category, user, batch_id=None)`**
 - **Permission:** `finance.add_expense`
-- **Preconditions:** `0 < amount`, within the money limit (§2.10.1); `category` is one of the listed values; the account exists and is active; `batch_id`, if given, exists.
-- **(Atomic)** Locks the account (`acquire_account_lock`) and checks that its balance is at least `amount` (§2.10.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated today) → creates the linked `Expense` detail row → logs to `audit`.
+- **Preconditions:** `0 < amount`, within the money limit (§2.4.1); `category` is one of the listed values; the account exists and is active; `batch_id`, if given, exists.
+- **(Atomic)** Locks the account (`acquire_account_lock`) and checks that its balance is at least `amount` (§2.4.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated today) → creates the linked `Expense` detail row → logs to `audit`.
 
 **`execute_transfer(source_account_id, dest_account_id, amount, user, notes=None)`**
 - **Permission:** `finance.execute_transfer`
 - **Preconditions:** `0 < amount`; the source and destination are different accounts; both exist and are active.
-- **(Atomic)** Locks both accounts (`acquire_account_lock`, ascending id) and checks that the source balance is at least `amount` (§2.10.7) → creates an `OUT` transaction on the source account → creates an `IN` transaction on the destination account → binds both to a single `Transfer` row → logs to `audit`.
+- **(Atomic)** Locks both accounts (`acquire_account_lock`, ascending id) and checks that the source balance is at least `amount` (§2.4.7) → creates an `OUT` transaction on the source account → creates an `IN` transaction on the destination account → binds both to a single `Transfer` row → logs to `audit`.
 - Both legs and the `Transfer` record are created together; a failure on either leg rolls back the whole transfer.
 
 **`void_expense(expense_id, reason, user)`**
@@ -962,7 +969,7 @@ A full accrual/general-ledger system is explicitly out of scope for V1 (§9.3) �
 
 ### 8.1 Data Model
 
-**`AuditLog`** *(append-only — updates and deletions are blocked, including bulk ones (§2.10.5))*
+**`AuditLog`** *(append-only — updates and deletions are blocked, including bulk ones (§2.4.5))*
 
 | Field | Type | Notes |
 |---|---|---|
@@ -978,7 +985,7 @@ A full accrual/general-ledger system is explicitly out of scope for V1 (§9.3) �
 **`log_event(user, action, entity, delta=None)`**
 - **Permission:** none. Internal, called only by other services, never from views.
 - The single entry point every other app's service calls, at the end of its own atomic block, for every auditable mutation.
-- Does **not** open its own transaction — participates in whatever `transaction.atomic()` block its caller is already inside (see §2.7, the Atomic-Audit Rule, which this function makes true by construction).
+- Does **not** open its own transaction — participates in whatever `transaction.atomic()` block its caller is already inside (see §2.2, the Atomic-Audit Rule, which this function makes true by construction).
 - Never called directly from a view — only from other apps' services.
 - **Preconditions:** it is running inside a transaction; `user` is an active, signed-in user; `entity` has been saved (it has an id); `action` and `entity_type` are from the lists above; `delta` can be saved as JSON (money is written as text, dates as ISO dates). A failed precondition raises an error, so the business write rolls back with it.
 
@@ -995,17 +1002,17 @@ None.
 - **Returns** are their own records (`SaleReturn`), not sale statuses. The sale shows derived labels (`refund_status`, `return_status`). Returned birds go back to their original batch and straight into quarantine.
 - **Quarantine** is an event ledger (`START`, `RELEASE`, `DIED`), so partial releases and deaths in quarantine need no special handling.
 - **Mortality limit** is the available stock (or the chosen quarantine incident), not live stock.
-- **Batch status** gates selling: only an `ACTIVE` batch can be sold from. `COMPLETED` and `CANCELLED` are final, and the allowed changes are in §2.10.3. Mortality, quarantine, returns and adjustments work on any status.
+- **Batch status** gates selling: only an `ACTIVE` batch can be sold from. `COMPLETED` and `CANCELLED` are final, and the allowed changes are in §2.4.3. Mortality, quarantine, returns and adjustments work on any status.
 - **Confirming and cancelling sales** is manager-only (Sales Manager, Admin). Granting `sales.confirm_sale` to Sales Staff later is a one-line role change.
-- **Services added so the roles are usable** are accepted: `create_product`, `update_product`, `change_batch_status`, `adjust_stock`, `create_financial_account`, `update_financial_account`, `deactivate_financial_account`, `update_draft_sale`, `remove_sale_item`, `void_mortality`.
+- **Services that make the roles usable** are part of V1: `create_product`, `update_product`, `change_batch_status`, `adjust_stock`, `create_financial_account`, `update_financial_account`, `deactivate_financial_account`, `update_draft_sale`, `remove_sale_item`, `void_mortality`.
 - **Payments and refunds are only recorded on `CONFIRMED` sales.**
 - **Three movement types were added** (`SALE_REVERSAL`, `RETURN`, `RETURN_REVERSAL`) so `reference_id` always has one clear meaning (§5.1).
 - **Voids.** `void_payment` (payments and refunds), `void_expense`, `void_transfer` and `void_return` and `void_mortality`. A voided row stays in history, marked `VOIDED` with who, when and why. A money void also adds reversing entries dated on the day of the void and linked to the original through `reverses`, so a closed period is never changed. Voiding needs more authority than recording: Admin and Accountant for money, Admin and Sales Manager for returns, Admin and Farm Manager for mortality.
 - **A mistaken payment is voided, not refunded**, because a refund would wrongly reduce revenue.
 - **Sale adjustments** (`SaleAdjustment`) lower what a customer owes with no money moving: returned birds, damage that is waived, or a discount agreed afterwards. They are separate from returns and from refunds. The link to a return exists for traceability and is required when the reason is `RETURNED_BIRDS`. An adjustment can't exceed the outstanding balance, is recorded and voided by Sales Manager and Admin, and a return can't be voided while a `POSTED` adjustment is linked to it. A sale with a `POSTED` adjustment can't be cancelled.
 - **A user can hold several roles** and gets the combined permissions of all of them. Roles are added or removed one at a time by an Admin (`assign_user_permissions`). The last Admin can never lose the role or be deactivated. Combining roles can remove a safeguard (for example Sales Staff plus Accountant can record and void a payment), and that is the Admin's choice.
-- **Validation and guardrails (§2.10) are part of V1.** Money and sales dates are set by the system, so closed periods never change; farm events can be backdated up to 7 days. Cancelling a sale is dated like a void. New refunds, expenses and transfers cannot take an account below zero (voids are exempt). Every create service accepts a `request_key` so a double click cannot post twice. Customers' phone and email are unique when given.
-- **Ledgers cannot be changed or deleted**, in code, in bulk or in Django admin. `check_integrity` tests the facts in §2.10.4 after every deploy and every night.
+- **Validation and guardrails (§2.4) are part of V1.** Money and sales dates are set by the system, so closed periods never change; farm events can be backdated up to 7 days. Cancelling a sale is dated like a void. New refunds, expenses and transfers cannot take an account below zero (voids are exempt). Every create service accepts a `request_key` so a double click cannot post twice. Customers' phone and email are unique when given.
+- **Ledgers cannot be changed or deleted**, in code, in bulk or in Django admin. `check_integrity` tests the facts in §2.4.4 after every deploy and every night.
 - **`void_mortality` exists for normal mortality only.** A mortality recorded from quarantine is corrected with `adjust_stock` and a note.
 
 ### 9.2 Still open
@@ -1069,9 +1076,9 @@ At that point the system enforces real business invariants end-to-end — not ju
 
 ## 11. Recommended Build Order
 
-1. `users` — accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `assign_user_permissions` / `deactivate_user` with their last-Admin rules (§3.4)
+1. `users` — the custom `User` model and `AUTH_USER_MODEL` (before any migration is run), accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `assign_user_permissions` / `deactivate_user` with their last-Admin rules (§3.4)
 2. `audit` — logging foundation (needed by every service after it)
-3. Shared guardrails (§2.10) — money, quantity and text validators; business time zone; farm-date rule and `FARM_BACKDATE_DAYS`; the read-only ledger and void-marker model bases; `request_key` handling; read-only Django admin
+3. Shared guardrails (§2.4) — money, quantity and text validators; business time zone; farm-date rule and `FARM_BACKDATE_DAYS`; the read-only ledger and void-marker model bases; `request_key` handling; read-only Django admin
 4. `crm` — `Customer` (unique phone and email)
 5. `farm` — `Product`
 6. `farm` — `Batch` + `create_batch` + `change_batch_status`
@@ -1091,7 +1098,7 @@ At that point the system enforces real business invariants end-to-end — not ju
 20. `finance` — `Transfer` + `execute_transfer` + `void_transfer`
 21. Cross-app wiring review (confirm every service-to-service call listed above is actually routed through the named service, never a direct model write, and that every user-facing mutating service starts with `authorize()`)
 22. Derived-value functions (all of §§3–8's "Derived Properties" sections)
-23. `check_integrity` command (§2.10.8)
+23. `check_integrity` command (§2.4.8)
 24. Business-rule/invariant tests, keyed to §10's acceptance scenario (including every refused step), a random-sequence test of the stock and money rules, and a permission test per role, and per pair of roles that are commonly combined, against the §3.4.5 matrix
 25. `web` — views/templates wired to services, per the pattern in §1.1 (every create form sends a `request_key`)
 26. Historical data migration + reconciliation (if migrating from a prior spreadsheet)
