@@ -1,13 +1,13 @@
 from django.urls import path
 from . import views
 
-app_name = "auth"
+app_name = "users"
 
+# There is deliberately no sign-up route. Accounts are created by an Admin,
+# and the first Admin by a setup command, never by public sign-up.
 urlpatterns = [
     path("login", views.LoginView.as_view(), name="login"),
     path("logout", views.LogoutView.as_view(), name="logout"),
-    path("signup", views.SignUpView.as_view(), name="signup"),
-    path("welcome", views.WelcomeView.as_view(), name="welcome"),
     path("password-change", views.PasswordChangeView.as_view(), name="password_change"),
     path(
         "password-change-done",

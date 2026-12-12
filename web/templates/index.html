@@ -1,13 +1,12 @@
-{% extends "base.html" %}
-{% block content %}
+{% extends "base.html" %} {% block content %}
 <h1>Welcome to GreenSalt Farms</h1>
 {% if user.is_authenticated %}
-<form method="post" action="{% url 'auth:logout' %}">
+<form method="post" action="{% url 'users:logout' %}">
     {% csrf_token %}
     <button type="submit">Logout</button>
 </form>
 {% else %}
-<form method="get" action="{% url 'auth:login' %}">
+<form method="get" action="{% url 'users:login' %}">
     <button type="submit">Login</button>
 </form>
 {% endif %} {% endblock %}
