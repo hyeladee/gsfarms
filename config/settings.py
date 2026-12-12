@@ -14,10 +14,22 @@ from pathlib import Path
 import dj_database_url
 import os
 
+from django.core.exceptions import ImproperlyConfigured
+
 if os.path.exists(".env"):
     from dotenv import load_dotenv
 
     load_dotenv()
+
+
+def env_list(name):
+    """Read a comma-separated environment variable as a clean list.
+
+    "a, b,,c" becomes ["a", "b", "c"]. A missing or empty variable becomes [].
+    (The old `.split(",")` turned a missing variable into [""], which is a
+    wrong value that looks like a right one.)
+    """
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -27,20 +39,36 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv("SECRET_KEY")
-
 # SECURITY WARNING: don't run with debug turned on in production!
-# DEBUG = False
+# Anything other than the exact text "True" means production (the safe side).
 DEBUG = os.getenv("DEBUG", "False") == "True"
 
-# ALLOWED_HOSTS = []
-ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "").split(",")
-CSRF_TRUSTED_ORIGINS = os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+# SECURITY WARNING: keep the secret key used in production secret!
+# Required everywhere. A missing key stops the app at start-up, loudly.
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "SECRET_KEY is not set. Set it in the environment (or in .env for development)."
+    )
+if not DEBUG and len(SECRET_KEY) < 50:
+    raise ImproperlyConfigured(
+        "SECRET_KEY is too short for production (needs at least 50 characters). "
+        'Make one with: python -c "import secrets; print(secrets.token_urlsafe(64))"'
+    )
+
+# Required in production. In development an empty list is fine: Django then
+# allows localhost, 127.0.0.1 and [::1] by itself.
+ALLOWED_HOSTS = env_list("ALLOWED_HOSTS")
+if not DEBUG and not ALLOWED_HOSTS:
+    raise ImproperlyConfigured(
+        "ALLOWED_HOSTS is not set. In production, set it to your host names, "
+        "for example ALLOWED_HOSTS=gsfarms.fly.dev"
+    )
+
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
 
 
 # Application definition
-
 INSTALLED_APPS = [
     # Django apps
     "django.contrib.admin",
@@ -53,6 +81,10 @@ INSTALLED_APPS = [
     "web.apps.WebConfig",
     "users.apps.UsersConfig",
 ]
+
+# The custom user model. This must be set before the first migration is run,
+# and must never be changed afterwards. See users/models.py.
+AUTH_USER_MODEL = "users.User"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -88,11 +120,33 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
+#
+# PostgreSQL only, in development, tests and production. SQLite ignores row
+# locks (select_for_update), stores decimals as floating-point numbers and
+# treats some database rules differently, so passing tests on it would prove
+# nothing about the locking and money rules.
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+if not DATABASE_URL:
+    raise ImproperlyConfigured(
+        "DATABASE_URL is not set. It must be a PostgreSQL URL, for example "
+        "postgres://user:password@localhost:5432/gsfarms_dev"
+    )
+if not DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    raise ImproperlyConfigured(
+        "DATABASE_URL must be a PostgreSQL URL (postgres://...). "
+        "Other databases, including SQLite, are not supported."
+    )
+
+# Require SSL in production. A local development or CI database usually has no
+# SSL, so DATABASE_SSL_REQUIRE=False can switch it off for that one database.
+DATABASE_SSL_REQUIRE = os.getenv("DATABASE_SSL_REQUIRE", str(not DEBUG)) == "True"
+
 DATABASES = {
-    "default": dj_database_url.config(
+    "default": dj_database_url.parse(
+        DATABASE_URL,
         conn_max_age=600,
-        ssl_require=not DEBUG,
         conn_health_checks=True,
+        ssl_require=DATABASE_SSL_REQUIRE,
     )
 }
 
@@ -117,34 +171,20 @@ AUTH_PASSWORD_VALIDATORS = [
 
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
-
 LANGUAGE_CODE = "en-us"
-
 TIME_ZONE = "Africa/Lagos"
-
 USE_I18N = True
-
 USE_TZ = True
 
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
-
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-"""
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
-    },
-}
-"""
-
 if DEBUG:
     MAILERS = {
         "default": {
@@ -170,9 +210,31 @@ else:
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
 
 
-LOGIN_URL = "auth:login"
+# Authentication pages default
+LOGIN_URL = "users:login"
 LOGIN_REDIRECT_URL = "web:home"
-LOGOUT_REDIRECT_URL = "auth:logout"
+LOGOUT_REDIRECT_URL = "users:logout"
 
 
+# Security headers and cookies
+# https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+#
+# Fly's proxy ends HTTPS and tells Django through this header. It is safe only
+# because the app is reachable through that proxy and nothing else.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Cookies travel over HTTPS only in production (plain http://localhost in dev).
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+
+# HSTS tells browsers to refuse plain HTTP for this site. It cannot be taken
+# back until it expires, so it starts at one day. Once the live site has worked
+# for a few weeks, raise it with SECURE_HSTS_SECONDS=31536000 (one year).
+# No includeSubDomains and no preload for now: both are very hard to undo.
+# It is always 0 in development, so a local site is never locked to HTTPS.
+SECURE_HSTS_SECONDS = 0 if DEBUG else int(os.getenv("SECURE_HSTS_SECONDS", "86400"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_PRELOAD = False
+
+# SECURE_SSL_REDIRECT is left off on purpose: fly.toml has force_https = true,
+# so Fly redirects plain HTTP before the request reaches Django.

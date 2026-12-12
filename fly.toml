@@ -20,14 +20,17 @@ console_command = '/app/manage.py shell'
   min_machines_running = 0
   processes = ['app']
 
+# One memory setting only. The old file had both `memory = '1gb'` and
+# `memory_mb = 256`, which contradict each other.
 [[vm]]
-  memory = '1gb'
+  memory = '256mb'
   cpu_kind = 'shared'
   cpus = 1
-  memory_mb = 256
 
+# collectstatic (run in the Dockerfile) writes to STATIC_ROOT = /app/staticfiles.
+# The old path /app/static does not exist in the image.
 [[statics]]
-  guest_path = '/app/static'
+  guest_path = '/app/staticfiles'
   url_prefix = '/static/'
 
 [deploy]
