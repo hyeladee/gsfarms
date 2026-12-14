@@ -170,6 +170,10 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 
+# Invite and password-reset links expire after 24 hours.
+PASSWORD_RESET_TIMEOUT = 86400
+
+
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
 LANGUAGE_CODE = "en-us"
@@ -217,6 +221,11 @@ else:
 
 
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
+
+
+# The public address of this site, used in links inside emails that are sent
+# without a web request, such as the invite.
+SITE_URL = os.getenv("SITE_URL", "http://localhost:8000")
 
 
 # Authentication pages default

@@ -1,0 +1,11 @@
+{% extends "base.html" %} {% block content %} {% if validlink %}
+<h1>Welcome to GS Farms</h1>
+<p>Choose your password.</p>
+<form method="post">
+    {% csrf_token %} {{ form }}
+    <button type="submit">Save password</button>
+</form>
+{% else %}
+<p>This link has expired or was already used.</p>
+<p>Ask your Admin to send a new invite.</p>
+{% endif %} {% endblock %}
