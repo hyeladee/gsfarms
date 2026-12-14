@@ -284,7 +284,7 @@ class DeactivateTests(ServiceTestCase):
         response = self.client.get(reverse("users:password_change"))
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
-            AuditLog.objects.get().changed_values,
+            AuditLog.objects.get(action="UPDATE").changed_values,
             {"is_active": {"from": True, "to": False}},
         )
         self.assert_refused(

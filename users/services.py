@@ -61,6 +61,24 @@ def may_view(user, model: type[models.Model]) -> bool:
     return user.is_active and user.has_perm(perm)
 
 
+def audit_user_session(user_id: int, action_type: str) -> None:
+    """
+    Record a sign-in or sign-out. Internal: no permission check, and called
+    only by the handlers in users/signals.py.
+    """
+    clean_choice(
+        action_type,
+        (AuditLog.Action.LOGIN, AuditLog.Action.LOGOUT),
+        "action_type",
+    )
+    with transaction.atomic():
+        user = User.objects.get(pk=user_id)
+        # The password-reset page signs in even a deactivated account. It gets
+        # no session on the next request, so there is nothing to record.
+        if user.is_active:
+            log_event(user, action_type, user)
+
+
 def create_user(data: UserData, user):
     """Invite a new account: active, no roles, no password (§3.2)."""
     authorize(user, "users.manage_users")
