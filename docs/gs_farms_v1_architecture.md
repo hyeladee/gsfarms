@@ -90,10 +90,12 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 | Shape | Kind | Used by | Fields |
 |---|---|---|---|
 | `CustomerData` | dataclass | `create_customer` (`data`) | `name: str`; `phone`, `email`: `str` or `None` (default `None`); `address`, `notes`: `str` (default empty) |
+| `UserData` | dataclass | `create_user` (`data`) | `username`, `email`, `first_name`, `last_name`: `str` (names default empty). There is no password: the person chooses it from the invite link |
+| `UserChanges` | TypedDict | `update_user` | `username`, `email`, `first_name`, `last_name`: `str` |
 | `CustomerChanges` | TypedDict | `update_customer` | `name: str`; `phone`, `email`: `str` or `None`; `address`, `notes`: `str` |
 | `ProductChanges` | TypedDict | `update_product` | `name: str`, `is_active: bool` |
 | `DraftSaleChanges` | TypedDict | `update_draft_sale` | `customer_id: int`, `channel: str`, `discount: Decimal` |
-| `AccountChanges` | TypedDict | `update_financial_account` | `name: str`, `is_active: bool`, `opening_balance: Decimal` |
+| `AccountChanges` | TypedDict | `update_financial_account` | `name: str`, `is_active: bool`, `opening_balance: Decimal`, `opening_date: date` |
 | `ReturnLine` | dataclass | `record_return` (`items`) | `sale_item_id: int`, `quantity: int` |
 | `FieldChange` | TypedDict | audit entry of an update (§8.1), one per changed field | `from`, `to`: values that can be saved as JSON |
 
@@ -124,7 +126,7 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 - **Browsers.** The Next.js server keeps the tokens in httpOnly, Secure, SameSite cookies and calls this backend with an `Authorization: Bearer` header. Scripts in the browser never see a token. Mobile apps keep tokens in the platform's secure storage. Django authenticates by header, not by cookie, so the API needs no CSRF protection. Protecting the cookies from CSRF is the Next.js server's job.
 - **Permissions are not stored in the token.** They are read from the database on each request, so a role change takes effect at once.
 - **Deactivating a user.** The API rejects a token whose user is inactive, and `authorize()` refuses inactive users too (§3.4.1), so even a stolen, unexpired token cannot change any data after `deactivate_user`. `deactivate_user` also revokes all of the user's tokens, and so does a password change or reset.
-- Sign-in, sign-out and revocation events are recorded with `audit_user_session` (§3.2). Sign-in attempts are rate-limited. Tokens never appear in URLs or logs.
+- Sign-in (`LOGIN`), and sign-out or a client revoking its own token (`LOGOUT`), are recorded with `audit_user_session` (§3.2). Tokens revoked by `deactivate_user` are covered by that action's own audit entry. Sign-in attempts are rate-limited. Tokens never appear in URLs or logs.
 
 
 ---
@@ -141,8 +143,8 @@ These eight principles apply to every app. Other parts of this document refer to
 4. **No destructive deletes on posted records.** `Sale`, `SaleReturn`, `SaleAdjustment`, `CustomerOpeningBalance`, `Payment`, `FinancialTransaction`, `BirdMovement`, `MortalityRecord`, `QuarantineEvent`, `Expense`, `Transfer` are never hard-deleted once posted. A mistake is fixed with a new compensating entry, by voiding a payment, refund, return, adjustment, opening balance, expense, transfer or mortality record (principle 8), or, for a sale, by cancelling it. The only rows ever deleted are the lines of a `DRAFT` sale (`remove_sale_item`), which have not touched stock or money.
 5. **Atomicity.** Every multi-step business operation runs inside one `transaction.atomic()` block, start to finish, including any cross-app service calls it makes and its audit call (see §2.2).
 6. **Attribution.** Every mutating action carries the acting user (`created_by` / `received_by`). All such FKs use `on_delete=PROTECT` so history can never be orphaned by a user deletion.
-7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** when one operation needs several locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
-8. **Correction, not silent edit.** An incorrect historical entry is fixed with a compensating entry (e.g. `+5` reversing a mistaken `-5`), never by editing the original row. **Voiding follows the same rule:** the original row stays, is marked `VOIDED` with who, when and why, and the reversing entries are new rows. The void marker is the only thing ever changed on a posted row. The reversing entries carry the date the void is done, never the date of the original, so a closed period is never changed.
+7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** a service that takes a typed money date takes the period lock (§7.3) before anything else. Then, when one operation needs several row locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
+8. **Correction, not silent edit.** An incorrect historical entry is fixed with a compensating entry (e.g. `+5` reversing a mistaken `-5`), never by editing the original row. **Voiding follows the same rule:** the original row stays, is marked `VOIDED` with who, when and why, and the reversing entries are new rows. The void marker is the only thing ever changed on a posted row. The reversing entries carry the date the void is done, never the date of the original, so a locked period is never changed (§2.4.2).
 
 ### 2.2 The Atomic-Audit Rule
 
@@ -185,8 +187,23 @@ A service checks even when a form or serializer already did, because not every c
 
 #### 2.4.2 Dates
 - **Business time zone** is `Africa/Lagos`. "Today" always means today in that zone. Dates are plain dates; times are stored with a time zone.
-- **Money and sales dates are set by the system, never typed in.** A sale gets its `date` on the day it is confirmed. Payments, refunds, expenses, transfers, reversals, adjustments, opening balances, cancellations and voids all carry today's date. This is what stops a closed period from ever changing (§7.4).
-- **Farm events may be dated by the user**, because they move no money. They follow one rule set, controlled by one setting, `FARM_BACKDATE_DAYS` (default 7):
+- **Every row keeps two dates.** `date` is when the thing happened. `created_at` is when it was entered; the system sets it and nobody can change it. The app is not connected to a bank, so money is often entered hours or days late.
+- **Money and sale dates may be typed by the user** (default today). This covers `confirm_sale`, `record_customer_payment`, `record_opening_balance_payment`, `record_refund`, `record_expense` and `execute_transfer`. The rules:
+
+| Rule | Applies to |
+|---|---|
+| Not after today | all six |
+| Not more than `MONEY_BACKDATE_DAYS` ago (setting, default 30) | all six |
+| Not on or before the lock date | all six |
+| Not before the account's `opening_date`, or the money would be counted twice | the five money services (both accounts for a transfer) |
+| Not before the sale `date` | customer payment, refund |
+| Not before the opening balance's `date` | opening balance payment |
+| Not before the `start_date` of any batch on the sale | `confirm_sale` |
+
+- **The lock date** protects figures that have been checked, for example a month compared with the bank statement. It is set with `set_lock_date` (§7.3). Nothing above can be dated on or before it. With no lock date set, only the 30-day limit applies, so figures for recent days can still change.
+- **Dates the system sets, always today:** sale cancellations, voids and their reversals, sale adjustments and opening balances. They are decisions made in the app.
+- **A backdated entry must make sense on every day from its date to today** (§2.4.7 for account balances; §7.3 for refunds).
+- **Farm events may be dated by the user**, because they move no money. They follow one rule set, controlled by one setting, `FARM_BACKDATE_DAYS` (default 7). The lock date does not apply to them, because they move no money:
 
 | Date | Default | Rule |
 |---|---|---|
@@ -219,12 +236,13 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Returns.** For every sale item, returned quantity is never more than the quantity sold.
 - **Money.** For every sale: `amount_refunded <= amount_paid`, and `outstanding_balance >= 0`. A sale that is not `CONFIRMED` shows `outstanding_balance == 0`. Each `Payment` has the same amount as its transaction, and the transaction direction matches its type (`PAYMENT` is `IN`, `REFUND` is `OUT`). Every `Payment` points at exactly one of a sale or an opening balance, and a payment on an opening balance is always of type `PAYMENT`. For every opening balance: `amount_paid <= amount`, a `VOIDED` one has no `POSTED` payment, and a customer has at most one `POSTED` opening balance.
 - **Reversals.** Every `VOIDED` payment, refund or expense has exactly one reversal, and every voided transfer has exactly two. Every reversal has the same account and amount as the transaction it reverses, the opposite direction, and is used by only one void.
+- **Dates.** No transaction is dated before its account's `opening_date`, no payment is dated before its sale (or opening balance), and nothing is dated after today.
 - **Users.** At least one active user holds the `Admin` role.
 - **Audit.** Every row of an auditable model has a matching audit entry, and every voided row has a `VOID` entry.
 - **Warning only:** an account balance below zero. Voids are allowed to cause it (§2.4.7), so it is reported, not treated as damage.
 
 #### 2.4.5 Protecting the data from side doors
-- **Ledgers cannot be changed.** `BirdMovement`, `QuarantineEvent`, `FinancialTransaction` and `AuditLog` refuse every update and delete: saving an existing row, deleting a row, and the bulk `update()`, `delete()` and `bulk_update()` all raise an error.
+- **Ledgers cannot be changed.** `BirdMovement`, `QuarantineEvent`, `FinancialTransaction`, `PeriodLock` and `AuditLog` refuse every update and delete: saving an existing row, deleting a row, and the bulk `update()`, `delete()` and `bulk_update()` all raise an error.
 - **Void-marker models can change only their void fields.** `MortalityRecord`, `Payment`, `Expense`, `Transfer`, `SaleReturn`, `SaleAdjustment` and `CustomerOpeningBalance` can change only `status`, `voided_by`, `voided_at` and `void_reason`, and only through their void service. They can never be deleted. `Sale` and `SaleItem` change only while `DRAFT`, through the draft services.
 - **Django admin is read-only** for every business model. Nothing is added, edited or deleted there. Users and roles are managed through the `users` services.
 - **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
@@ -244,10 +262,10 @@ A double click or a retry on a slow connection must never post the same thing tw
 - The key is saved on the record it creates (a nullable, unique `request_key` column on `Sale`, `MortalityRecord`, `QuarantineEvent`, `BirdMovement` (manual adjustments only), `SaleReturn`, `SaleAdjustment`, `CustomerOpeningBalance`, `Payment`, `Expense` and `Transfer`).
 - If the key is already saved, the service returns the record that already exists and writes nothing, so there is no second record and no second audit entry. If another request wins a race, the unique column makes the loser do the same.
 - Voids need no key: a second void of the same record is already refused because the record is no longer `POSTED`.
-- Customers, products, batches and accounts need no key: their unique codes and names already refuse a duplicate.
+- Customers, products, batches, accounts and users need no key: their unique codes and names already refuse a duplicate.
 
 #### 2.4.7 No overdraft
-A new `OUT` entry (a refund, an expense, or the source side of a transfer) is refused when it would take its account below zero. The balance is checked while the account row is locked (`acquire_account_lock`), so two requests cannot both spend the same money. Voids are exempt: they are corrections and are never blocked by a balance, so a balance can go below zero through a void. The integrity check reports that as a warning.
+A new `OUT` entry (a refund, an expense, or the source side of a transfer) is refused when it would take its account below zero. The balance is checked at the end of **every day from the entry's date to today**, not only today, so a backdated entry cannot spend money that arrived later. This daily check leaves out voided transactions and their reversals, so a mistake that was voided does not block the corrected entry. The check runs while the account row is locked (`acquire_account_lock`), so two requests cannot both spend the same money. Voids are exempt: they are corrections and are never blocked by a balance, so a balance can go below zero through a void. The integrity check reports that as a warning.
 
 #### 2.4.8 Integrity check
 `check_integrity` is a read-only management command that tests everything in §2.4.4 against the real data and prints each problem it finds. It exits with an error when it finds one. It never repairs anything on its own. It runs after every deploy and every night, as a scheduled job (the web machines stop when idle, so the schedule lives outside them), and an alert is sent when it finds a problem or fails to run. A report with no problems is part of the acceptance test (§10).
@@ -262,16 +280,42 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 
 **`User`** — a custom user model: a subclass of Django's `AbstractUser`, set as `AUTH_USER_MODEL` before the first migration is ever run. A proxy of the built-in user is not enough, because it does not change the table.
 - V1 adds no extra fields. The model exists so fields and constraints can be added later without rebuilding the user table and every table that points at it.
+- `username` is stored in lower case and is unique ignoring upper/lower case, enforced by the database (`UniqueConstraint(Lower("username"))`, like the email one). `create_user` lower-cases it, and the login form lower-cases what is typed, so `Dave` and `dave` are the same person.
+- A new user starts with an unusable password (Django's `set_unusable_password()`), so they cannot log in until they set one from the invite link (§3.2).
 - `email` is required and unique, ignoring upper/lower case, enforced by the database (not only by a form).
 - Every other app refers to the user through `settings.AUTH_USER_MODEL` (and `get_user_model()` in code), never by importing a user class directly.
 - Enforces an immutable relation constraint (`on_delete=PROTECT`) on every downstream transactional model that references it (Sales, Payments, MortalityRecords, etc.), so operational history can never be orphaned.
 
 ### 3.2 Services (`users/services.py`)
 
+**`create_user(data, user)`**
+- **Permission:** `users.manage_users`
+- `data` is a `UserData` (§1.3.3). Returns the new `User`. There is no public sign-up: an Admin invites every account.
+- The account starts **active, with no roles and an unusable password**. No Admin ever types or sees a password. The service sends one **invite email** with a one-time link to the welcome page, where the person chooses a password. Roles are added afterwards with `assign_user_permissions`.
+- **Preconditions:** the username is given, valid for Django, and not already used (ignoring case; it is saved in lower case); the email is given, valid, and not already used (ignoring case).
+- **The email goes out after the transaction commits** (`transaction.on_commit`), never inside it, so a failed send cannot undo the user and a rolled-back user never gets an email. If sending fails, the user still exists, the failure is logged, and an Admin uses `resend_invite`.
+- **The invite link** uses Django's one-time token for the user. It stops working when the password is set, and expires after `PASSWORD_RESET_TIMEOUT`, which V1 sets to 24 hours (`86400`; Django's default is 3 days). That one setting also covers normal password-reset links, because Django has a single timeout for both. The invite email says how long the link works. Every link sent stays valid until the password is set or its own 24 hours end, so a forwarded or leaked link is usable for at most that long; an Admin can resend at any time. Setting the password through it is what **verifies the email address**: only someone who can read that mailbox can do it.
+- **Welcome page.** The link opens a dedicated welcome page (`users:welcome`, its own templates), not the password-reset pages. It runs Django's confirm view (token check and password validators are Django's), then sends the person to the login page with a message. If the link is expired or already used, the page says "ask your Admin to send a new invite", because the person cannot use "Forgot password": Django's reset form skips users who have an unusable password.
+- Needs no `request_key` (§2.4.6): the unique username and email already refuse a duplicate.
+- Atomic + audited: action `CREATE`, entity `USER`; the audit data holds the username, email and names, never a token or password.
+
+**`resend_invite(target_user_id, user)`**
+- **Permission:** `users.manage_users`
+- Sends the invite email again to a user who has not set a password yet. Earlier links stay valid until the password is set or they expire.
+- **Preconditions:** the user exists, is active, and still has an unusable password. A user who already has a password is refused: they use "Forgot password" instead.
+- The email is sent after commit, as in `create_user`. Atomic + audited: action `UPDATE`, entity `USER`, with the note "invite resent".
+
+**`update_user(target_user_id, changes, user)`**
+- **Permission:** `users.manage_users`
+- `changes` is a `UserChanges` (§1.3.3); a key that is left out is not changed. It fixes typos made when a user was invited.
+- **Preconditions:** the user exists and is active; `changes` names at least one field. `first_name` and `last_name` can be changed at any time. `username` and `email` can be changed **only while the invite is pending** (the user has not set a password yet); after that they are refused. A new username is saved in lower case and must be valid and unique ignoring case; a new email must be valid and unique ignoring case.
+- **If the email changed,** a new invite is sent to the new address after commit (§3.2 `create_user`). Django puts the email into the invite token, so every link sent to the old address stops working at once. A change to the username or names sends no email.
+- Atomic + audited: action `UPDATE`, entity `USER`, with one `{"field": {"from": x, "to": y}}` entry per changed field (§8.1).
+
 **`assign_user_permissions(target_user_id, group_id, action, user)`**
 - **Permission:** `users.manage_users`
 - Adds a role to a user, or removes one from a user (`action` is `ADD` or `REMOVE`), one role at a time. A user can hold several roles and gets the combined permissions of all of them.
-- **Preconditions:** the user and the role exist; the user is active; adding a role the user already has, or removing one the user does not have, is refused; removing `Admin` from the last user holding it is refused.
+- **Preconditions:** the user and the role exist; the user is active; **a role can be added only to a user who has already set a password** (an invite that is still pending can hold no role, so a wrong mailbox can never receive access); adding a role the user already has, or removing one the user does not have, is refused; removing `Admin` from the last user holding it is refused.
 - Atomic + audited (the audit entry names the role and the action).
 
 **`deactivate_user(target_user_id, user)`**
@@ -284,7 +328,9 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 
 **`audit_user_session(user_id, action_type)`**
 - **Permission:** none. Internal, called by the login/logout handlers.
-- Tracks user interactions with non-transactional system boundaries (logins, view access) — a lighter-weight companion to full business-mutation auditing, still routed through `audit`.
+- Records sign-ins and sign-outs. `action_type` is `LOGIN` or `LOGOUT` (§8.1).
+- Opens its own `transaction.atomic()` block, because no business service is wrapping it, and calls `audit.services.log_event()` with that user as both the acting user and the entity (`USER`).
+- Failed sign-in attempts are not written to `AuditLog`. They go to standard Python logging, like permission denials (§3.4.2). Viewing screens is not audited.
 
 ### 3.3 Derived values
 None — `users` computes no business figures.
@@ -297,7 +343,7 @@ Roles are created by one setup step (a management command) that can be run again
 
 #### 3.4.1 `authorize(user, perm, obj=None)` (`users/services.py`)
 - **Purpose:** the single permission check that every user-facing mutating service calls as its first line.
-- **Behavior:** returns nothing if allowed. Raises Django's `PermissionDenied` if the user is inactive or does not hold `perm`.
+- **Behavior:** returns nothing if allowed. Raises Django's `PermissionDenied` if the user is inactive or does not hold `perm`. (A user with an unusable password cannot log in, so they never reach a service.)
 - **`perm`** is written `<app>.<codename>`, for example `sales.confirm_sale`.
 - **`obj`** is accepted but **ignored in V1**. It is there so record-level rules can be added later (§3.4.7). V1 must call Django's `has_perm` without the object, because Django's default backend answers "no" whenever an object is passed.
 - Read-only helper: no transaction, no audit entry.
@@ -311,7 +357,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 
 | Permission | Defined on | Meaning |
 |---|---|---|
-| `users.manage_users` | `User` | assign roles, deactivate users |
+| `users.manage_users` | `User` | invite users, resend invites, correct invite details, assign roles, deactivate users |
 | `farm.record_mortality` | `MortalityRecord` | record bird deaths |
 | `farm.quarantine_stock` | `QuarantineEvent` | start a quarantine |
 | `farm.release_quarantine` | `QuarantineEvent` | release birds from quarantine |
@@ -325,6 +371,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | `sales.void_adjustment` | `SaleAdjustment` | void an adjustment that was recorded by mistake |
 | `sales.record_opening_balance` | `CustomerOpeningBalance` | record what a customer already owed on the day of the move from Excel |
 | `sales.void_opening_balance` | `CustomerOpeningBalance` | void an opening balance that was recorded by mistake |
+| `finance.set_lock_date` | `PeriodLock` | set or move the lock date |
 | `finance.execute_transfer` | `Transfer` | move money between accounts |
 | `finance.record_refund` | `Payment` | pay money back to a customer |
 | `finance.void_payment` | `Payment` | void a payment or refund that was recorded by mistake |
@@ -349,6 +396,9 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 
 | Service | Permission | Roles granted |
 |---|---|---|
+| `create_user` | `users.manage_users` | Admin |
+| `resend_invite` | `users.manage_users` | Admin |
+| `update_user` | `users.manage_users` | Admin |
 | `assign_user_permissions` | `users.manage_users` | Admin |
 | `deactivate_user` | `users.manage_users` | Admin |
 | `create_customer` | `crm.add_customer` | Admin, Sales Manager, Sales Staff |
@@ -382,6 +432,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | `void_transfer` | `finance.void_transfer` | Admin, Accountant |
 | `record_expense` | `finance.add_expense` | Admin, Accountant |
 | `execute_transfer` | `finance.execute_transfer` | Admin, Accountant |
+| `set_lock_date` | `finance.set_lock_date` | Admin |
 | `create_financial_account` | `finance.add_financialaccount` | Admin, Accountant |
 | `update_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
 | `deactivate_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
@@ -671,7 +722,7 @@ Health tracking (symptoms, treatments, diagnoses, medication) is out of scope. O
 |---|---|---|
 | sale_number | CharField | unique. Made by the system from the sale's own id when the draft is created (for example `S-000042`), never typed in and never reused |
 | customer | ForeignKey → `crm.Customer` | required, `PROTECT` |
-| date | DateField | empty while `DRAFT`. Set by the system on the day the sale is confirmed (§2.4.2), never typed in |
+| date | DateField | empty while `DRAFT`. Given when the sale is confirmed (default today), under the rules of §2.4.2 |
 | channel | Choices | `DIRECT`, `PHONE`, `WHATSAPP`, `ONLINE` |
 | status | Choices | `DRAFT`, `CONFIRMED`, `CANCELLED`. Allowed changes in §2.4.3 |
 | discount | DecimalField | default `0.00`, `>= 0`, and never more than the subtotal |
@@ -827,13 +878,13 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 - **Preconditions:** the sale is `DRAFT`; the item belongs to this sale; the sale's `discount` is still not more than the subtotal without this item.
 - **(Atomic & Locked)** Locks the `Sale` row → deletes the item (the only hard delete in the system, allowed because a draft has not touched stock or money) → logs to `audit` (action `DELETE`).
 
-**`confirm_sale(sale_id, user)`**
+**`confirm_sale(sale_id, user, date=None)`**
 - **Permission:** `sales.confirm_sale`
 - **(Atomic Transaction & Locked)**
-  1. Locks the `Sale` row and checks it is `DRAFT`, has at least one item, its customer exists, `discount <= subtotal`, and `total > 0` (a sale with no value is not allowed; stock that leaves for free is recorded with `adjust_stock` and a note).
+  1. Locks the `Sale` row and checks it is `DRAFT`, has at least one item, its customer exists, `discount <= subtotal`, and `total > 0` (a sale with no value is not allowed; stock that leaves for free is recorded with `adjust_stock` and a note). Checks `date` (default today) against §2.4.2. Stock is checked as it is now, not as it was on that date.
   2. Calls `farm.services.acquire_batch_lock()` for every batch referenced by the sale's items (ascending batch id).
   3. Verifies that every item's product is active, its batch is `ACTIVE`, and the batch belongs to the product. Then verifies that, for each batch, the **total** quantity requested across all of the sale's items for that batch is `<= batch.available_quantity`. (Checking item by item is not enough: two items of 60 on the same batch would each pass against 100 available.)
-  4. Sets `status = CONFIRMED`, `date` = today and `confirmed_at` = now.
+  4. Sets `status = CONFIRMED`, `date` = the checked date and `confirmed_at` = now.
   5. Calls `farm.services.post_bird_movement()` for each line item (`type=SALE`, `quantity=-item.quantity`, `reference_id` tied to that `SaleItem`, `date` = the sale `date`) — `sales` never writes a `BirdMovement` row itself.
   6. Logs to `audit`.
 - This is the canonical example of a multi-app atomic operation: the lock, the validation, the status change, every per-item movement call, and the audit entry are all one transaction — a failure anywhere rolls back the whole confirmation, including any movements already posted for earlier items in the loop.
@@ -851,7 +902,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. If the sale was `CONFIRMED`: acquires the batch locks (ascending batch id) and posts a positive `SALE_REVERSAL` movement per item through `farm.services.post_bird_movement()` (`reference_id` = the `SaleItem`, `date` = today). The original `SALE` movements are never edited.
   3. Sets `status = CANCELLED`, `cancelled_at` = now, `cancelled_by` and `cancel_reason`.
   4. Logs to `audit` (action `CANCEL`).
-- **Dated like a void.** The sale keeps counting in revenue for the period it was confirmed, and the cancellation takes its value out in the period it happened (§7.4). A closed period never changes.
+- **Dated like a void.** The sale keeps counting in revenue for the period it was confirmed, and the cancellation takes its value out in the period it happened (§7.4). A locked period never changes.
 
 **`record_return(sale_id, items, date, reason, user, notes=None, request_key=None)`**
 - **Permission:** `sales.record_return`
@@ -932,7 +983,8 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 |---|---|---|
 | name | CharField | required, not blank, 120 characters at most, unique (ignoring case) |
 | type | Choices | `CASH`, `BANK`, `POS` |
-| opening_balance | DecimalField | default `0`, `>= 0`. Can change only while the account has no transactions (`update_financial_account`) |
+| opening_balance | DecimalField | default `0`, `>= 0`. The balance at the start of `opening_date`. Can change only while the account has no transactions (`update_financial_account`) |
+| opening_date | DateField | default today, not after today. No transaction can be dated before it. Changes only while the account has no transactions |
 | is_active | BooleanField | default true |
 | created_at | DateTimeField | auto |
 
@@ -943,7 +995,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 | account | ForeignKey → `FinancialAccount` | required, `PROTECT` |
 | direction | Choices | `IN`, `OUT` |
 | amount | DecimalField | `> 0` |
-| date | DateField | set by the system (today), never typed in (§2.4.2) |
+| date | DateField | when the money moved. Given by the user (default today) under §2.4.2; always today for a `REVERSAL` |
 | type | Choices | `CUSTOMER_PAYMENT`, `CUSTOMER_REFUND`, `EXPENSE`, `TRANSFER`, `REVERSAL` |
 | reverses | OneToOneField → `FinancialTransaction` (itself) | nullable. Set only on a `REVERSAL`: points to the original transaction it cancels. An original can be reversed only once |
 | reference | CharField | — |
@@ -975,6 +1027,15 @@ Direction and type always go together: `CUSTOMER_PAYMENT` is `IN`; `CUSTOMER_REF
 A payment points at **exactly one** of a sale or an opening balance, never both and never neither (a database rule, §2.4.5). A payment on an opening balance is always of type `PAYMENT`: V1 has no refund on an opening balance (§9.2).
 
 A `REVERSAL` transaction is the mirror image of the one it cancels: same account, same amount, opposite direction, and `reverses` points at the original. Its date is the day the void is done. The system sets it; it is never typed in. So the original stays in its own period and the correction lands in the current one. The original transaction is never edited or deleted, so the ledger shows both. Reversals are created only by `void_payment`, `void_expense` and `void_transfer`. The reversing transaction of a voided row is found through `reverses`, so there is no separate field to keep in step.
+
+**`PeriodLock`** *(append-only; the newest row holds the current lock date)*
+
+| Field | Type | Notes |
+|---|---|---|
+| locked_until | DateField | required, before today |
+| reason | TextField | required |
+| created_by | ForeignKey → `users.User` | required, `PROTECT` |
+| created_at | DateTimeField | auto |
 
 **`Expense`**
 
@@ -1018,7 +1079,13 @@ Transfers move money between the business's own accounts — they are never reve
 - **Permission:** none. Internal, callable only from other services in `finance`.
 - Locks the given account rows (`select_for_update`) in ascending account id, inside the caller's transaction. Refuses to run outside a transaction. Used by `record_refund`, `record_expense` and `execute_transfer`, so the balance check and the write cannot be split by another request (§2.4.7).
 
-**`record_customer_payment(sale_id, amount, account_id, method, user, request_key=None)`**
+**`set_lock_date(locked_until, reason, user)`**
+- **Permission:** `finance.set_lock_date`
+- **Preconditions:** `locked_until` is before today and differs from the current lock date; `reason` is given. It can be moved back to reopen a period; every change is a new row, so the history stays.
+- **(Atomic)** Takes the period lock exclusively → creates the `PeriodLock` row → logs to `audit` (entity `PERIOD_LOCK`).
+- **No race with a backdated entry:** the six services of §2.4.2 take the same period lock in shared mode (a PostgreSQL advisory transaction lock) before any row lock, then read the lock date. So an entry is either saved before the lock moves or checked against the new date.
+
+**`record_customer_payment(sale_id, amount, account_id, method, user, date=None, request_key=None)`**
 - **Permission:** `finance.add_payment`
 - **(Atomic)**
   1. Locks the `Sale` row and checks it is `CONFIRMED` (payments are only taken on confirmed sales).
@@ -1027,7 +1094,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Creates the child `Payment` row (`type=PAYMENT`) tied to that transaction.
   5. Logs to `audit`.
 
-**`record_opening_balance_payment(opening_balance_id, amount, account_id, method, user, request_key=None)`**
+**`record_opening_balance_payment(opening_balance_id, amount, account_id, method, user, date=None, request_key=None)`**
 - **Permission:** `finance.add_payment`
 - Takes a payment toward a customer's opening balance. It is a separate service from `record_customer_payment` because the target and the lock are different (§1.1).
 - **(Atomic)**
@@ -1038,12 +1105,12 @@ Transfers move money between the business's own accounts — they are never reve
   5. Logs to `audit`.
 - Touches no stock and no revenue figure.
 
-**`record_refund(sale_id, amount, account_id, method, user, notes=None, request_key=None)`**
+**`record_refund(sale_id, amount, account_id, method, user, date=None, notes=None, request_key=None)`**
 - **Permission:** `finance.record_refund`
 - Full or partial: `amount` can be any amount up to what the customer has paid and has not yet been refunded. Several partial refunds are allowed until `net_paid` reaches 0.
 - **(Atomic)**
   1. Locks the `Sale` row and checks it is `CONFIRMED`.
-  2. Locks the account (`acquire_account_lock`) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.4.7).
+  2. Locks the account (`acquire_account_lock`) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.4.7). `date` follows §2.4.2, and `amount` must also be no more than `net_paid` at the end of every day from `date` to today, so a refund is never dated before the money it gives back.
   3. Creates a `FinancialTransaction` (`direction=OUT`, `type=CUSTOMER_REFUND`).
   4. Creates the child `Payment` row (`type=REFUND`) tied to that transaction.
   5. Logs to `audit`.
@@ -1061,12 +1128,12 @@ Transfers move money between the business's own accounts — they are never reve
 - **Effect:** a voided payment stops counting toward `amount_paid`, so the outstanding balance goes back up. A voided refund stops counting toward `amount_refunded`, so `net_paid` goes back up. The account balance stays correct because the original and the reversal both remain in the ledger. Period reports count the original in its own period and the reversal in the period of the void (§7.4).
 - A mistaken payment is **voided, not refunded**. A refund would also lower revenue (§7.4), which would be wrong because the sale itself was not refunded.
 
-**`record_expense(amount, account_id, category, user, batch_id=None, request_key=None)`**
+**`record_expense(amount, account_id, category, user, date=None, batch_id=None, request_key=None)`**
 - **Permission:** `finance.add_expense`
 - **Preconditions:** `0 < amount`, within the money limit (§2.4.1); `category` is one of the listed values; the account exists and is active; `batch_id`, if given, exists.
-- **(Atomic)** Locks the account (`acquire_account_lock`) and checks that its balance is at least `amount` (§2.4.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated today) → creates the linked `Expense` detail row → logs to `audit`.
+- **(Atomic)** Locks the account (`acquire_account_lock`) and checks that its balance is at least `amount` (§2.4.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated `date`, checked against §2.4.2) → creates the linked `Expense` detail row → logs to `audit`.
 
-**`execute_transfer(source_account_id, dest_account_id, amount, user, notes=None, request_key=None)`**
+**`execute_transfer(source_account_id, dest_account_id, amount, user, date=None, notes=None, request_key=None)`**
 - **Permission:** `finance.execute_transfer`
 - **Preconditions:** `0 < amount`; the source and destination are different accounts; both exist and are active.
 - **(Atomic)** Locks both accounts (`acquire_account_lock`, ascending id) and checks that the source balance is at least `amount` (§2.4.7) → creates an `OUT` transaction on the source account → creates an `IN` transaction on the destination account → binds both to a single `Transfer` row → logs to `audit`.
@@ -1095,14 +1162,14 @@ Transfers move money between the business's own accounts — they are never reve
 - Both reversing legs are created together or not at all. Neither the transfer nor its reversals ever count as revenue or expense.
 - A void is never blocked by the current balance (§2.4.7). It can take an account below zero, and the integrity check reports that as a warning.
 
-**`create_financial_account(name, type, opening_balance, user)`**
+**`create_financial_account(name, type, opening_balance, user, opening_date=None)`**
 - **Permission:** `finance.add_financialaccount`
-- Creates a `FinancialAccount` (`is_active=True`). `name` is given and not already used (ignoring case); `type` is one of the listed values; `opening_balance >= 0`.
+- Creates a `FinancialAccount` (`is_active=True`). `name` is given and not already used (ignoring case); `type` is one of the listed values; `opening_balance >= 0`; `opening_date` (default today) is not after today.
 - Atomic + audited.
 
 **`update_financial_account(account_id, changes, user)`**
 - **Permission:** `finance.change_financialaccount`
-- `changes` is an `AccountChanges` (§1.3.3). Changes `name`, `is_active` or `opening_balance`. `type` never changes. `opening_balance` can change only while the account has no transactions at all, so a wrong starting figure can be corrected before use and never afterwards. Switching `is_active` to false follows the rule of `deactivate_financial_account`; switching it back to true reactivates the account.
+- `changes` is an `AccountChanges` (§1.3.3). Changes `name`, `is_active`, `opening_balance` or `opening_date`. `type` never changes. `opening_balance` and `opening_date` can change only while the account has no transactions at all, so a wrong starting figure can be corrected before use and never afterwards. Switching `is_active` to false follows the rule of `deactivate_financial_account`; switching it back to true reactivates the account.
 - Atomic + audited. `changes` is used to build the audit diff.
 
 **`deactivate_financial_account(account_id, user)`**
@@ -1116,6 +1183,7 @@ No app outside `finance` creates a `FinancialTransaction`. `Payment` rows (payme
 ### 7.4 Revenue, Cash, and Profit — kept distinct in reporting
 - **Revenue** ≠ **cash received**: revenue is recognized at `Sale.total` regardless of how much has actually been paid.
 - **Profit** ≠ `cash received − cash spent`: profit derives from revenue and costs (expenses), not raw cash flow.
+- **Late entries count on their `date`, not on the day they were typed.** So figures for a day can change until that day is locked (§2.4.2). A locked period never changes.
 - **Voids never change a past period.** The original entry stays in the period it was made, and the reversing entry counts in the period of the void. Two kinds of figure follow different rules on purpose:
   - **Current-state figures** (a sale's `amount_paid`, `net_paid`, `outstanding_balance`, and a customer's balance) ignore voided rows straight away, because they describe the truth today.
   - **Period reports** count every entry on its own date, reversals included.
@@ -1148,7 +1216,7 @@ A full accrual/general-ledger system is explicitly out of scope for V1 (§9.3) �
 | Field | Type | Notes |
 |---|---|---|
 | user | ForeignKey → `users.User` | required, `PROTECT` |
-| action | Choices | `CREATE`, `UPDATE`, `DELETE`, `CONFIRM`, `CANCEL`, `VOID`. (`DELETE` is used only when a draft sale item is removed) |
+| action | Choices | `CREATE`, `UPDATE`, `DELETE`, `CONFIRM`, `CANCEL`, `VOID`, `LOGIN`, `LOGOUT`. (`DELETE` is used only when a draft sale item is removed; `LOGIN` and `LOGOUT` only by `audit_user_session`) |
 | entity_type | Choices | one fixed list of model names, for example `SALE`, `MORTALITY`, `BIRD_MOVEMENT`. A name outside the list is refused |
 | entity_id | PositiveIntegerField | — |
 | changed_values | JSONField, nullable | delta dict, e.g. `{"field": {"from": x, "to": y}}` |
@@ -1181,12 +1249,13 @@ None.
 - **Services that make the roles usable** are part of V1: `create_product`, `update_product`, `change_batch_status`, `adjust_stock`, `create_financial_account`, `update_financial_account`, `deactivate_financial_account`, `update_draft_sale`, `remove_sale_item`, `void_mortality`.
 - **Payments and refunds are only recorded on `CONFIRMED` sales.**
 - **Three movement types were added** (`SALE_REVERSAL`, `RETURN`, `RETURN_REVERSAL`) so `reference_id` always has one clear meaning (§5.1).
-- **Voids.** `void_payment` (payments and refunds), `void_expense`, `void_transfer`, `void_return`, `void_mortality`, `void_sale_adjustment` and `void_opening_balance`. A voided row stays in history, marked `VOIDED` with who, when and why. A money void also adds reversing entries dated on the day of the void and linked to the original through `reverses`, so a closed period is never changed. Voiding needs more authority than recording: Admin and Accountant for money, Admin and Sales Manager for returns, Admin and Farm Manager for mortality.
+- **Voids.** `void_payment` (payments and refunds), `void_expense`, `void_transfer`, `void_return`, `void_mortality`, `void_sale_adjustment` and `void_opening_balance`. A voided row stays in history, marked `VOIDED` with who, when and why. A money void also adds reversing entries dated on the day of the void and linked to the original through `reverses`, so a locked period is never changed. Voiding needs more authority than recording: Admin and Accountant for money, Admin and Sales Manager for returns, Admin and Farm Manager for mortality.
 - **A mistaken payment is voided, not refunded**, because a refund would wrongly reduce revenue.
 - **Sale adjustments** (`SaleAdjustment`) lower what a customer owes with no money moving: returned birds, damage that is waived, or a discount agreed afterwards. They are separate from returns and from refunds. The link to a return exists for traceability and is required when the reason is `RETURNED_BIRDS`. An adjustment can't exceed the outstanding balance, is recorded and voided by Sales Manager and Admin, and a return can't be voided while a `POSTED` adjustment is linked to it. A sale with a `POSTED` adjustment can't be cancelled.
+- **Only an Admin invites users** (`create_user`): there is no public sign-up. No one but the user ever knows their password: the Admin enters an email, the person gets a one-time link to a welcome page and chooses their own password, which also verifies the email. Usernames are lower case and unique ignoring case. Typos are fixed with `update_user` while the invite is pending, and a pending user can be given no role until they have set a password.
 - **A user can hold several roles** and gets the combined permissions of all of them. Roles are added or removed one at a time by an Admin (`assign_user_permissions`). The last Admin can never lose the role or be deactivated. Combining roles can remove a safeguard (for example Sales Staff plus Accountant can record and void a payment), and that is the Admin's choice.
 - **Customers' unpaid Excel balances come in as opening balances.** `CustomerOpeningBalance` (in `sales`) is one amount per customer: no sale, no birds, never revenue. Payments toward it use the normal `Payment` and `FinancialTransaction` path through `record_opening_balance_payment`, and a customer's outstanding balance is what they owe on sales plus what they owe on the opening balance (§4.2). It is recorded and voided by Admin and Sales Manager, and can be voided only while nothing has been paid against it. A legacy-sale flag was rejected because it would put an exception into every stock rule and into the integrity check.
-- **Validation and guardrails (§2.4) are part of V1.** Money and sales dates are set by the system, so closed periods never change; farm events can be backdated up to 7 days. Cancelling a sale is dated like a void. New refunds, expenses and transfers cannot take an account below zero (voids are exempt). Every create service accepts a `request_key` so a double click cannot post twice. Customers' phone and email are unique when given.
+- **Validation and guardrails (§2.4) are part of V1.** Money and sales can be dated up to 30 days back, so late entries carry the right date; an Admin's lock date stops a checked period from changing; farm events can be backdated up to 7 days. Cancelling a sale is dated like a void. New refunds, expenses and transfers cannot take an account below zero (voids are exempt). Every create service accepts a `request_key` so a double click cannot post twice. Customers' phone and email are unique when given.
 - **Ledgers cannot be changed or deleted**, in code, in bulk or in Django admin. `check_integrity` tests the facts in §2.4.4 after every deploy and every night.
 - **`void_mortality` exists for normal mortality only.** A mortality recorded from quarantine is corrected with `adjust_stock` and a note.
 - **The API comes after the V1 demo and is an adapter.** The demo screens are plain Django. The API uses DRF, but only in adapter files, so services never depend on it (§1.3.6). Clients sign in with stored tokens that can be revoked at once: browsers through the Next.js server, which keeps the tokens in httpOnly cookies, and mobile apps through secure storage (§1.3.7). Typed errors, selectors, service return values and the shared view-permission helper are built from the first line of service code, because the demo needs them too (§1.3.1 to §1.3.4).
@@ -1294,9 +1363,10 @@ The system is correct when this sequence works end-to-end, across every app boun
 35. The customer pays ₦50,000 toward it (`finance.record_opening_balance_payment`). [outstanding ₦70,000, the account balance goes up by ₦50,000, the day's revenue is unchanged]
 36. Try to pay ₦80,000 toward it. **Refused**, because it is more than the ₦70,000 owed. Try to void the opening balance. **Refused**, because a payment has been made against it.
 37. Void that ₦50,000 payment (`finance.void_payment`), then void the opening balance (`sales.void_opening_balance`). [the account balance is back to what it was before step 35, and outstanding is ₦0. The opening balance stays in history, marked `VOIDED`. Revenue is unchanged]
-38. Give one user two roles (Sales Staff and Farm Staff). They can do the actions of both and nothing else. Try to remove the `Admin` role from the last Admin, and to deactivate the last active Admin. **Refused.**
+38. Give one user two roles (Sales Staff and Farm Staff). They can do the actions of both and nothing else. Try to remove the `Admin` role from the last Admin, and to deactivate the last active Admin. **Refused.** As an Admin, invite a user with `create_user`: the account is active, has no roles and no usable password, one invite email is sent (after commit), and the audit entry holds no password or link. A username typed as `Newbie` is saved as `newbie`. A second user with the same email or username in other letter case, or with an invalid username, is **refused.** A user without `users.manage_users` cannot invite users. Giving a role to a user who has not set a password yet is **refused.** With the invite still pending, `update_user` can fix a typo in the username and email: the old link stops working, one new invite is sent to the new address, and a username or email that is already used (in any letter case) is **refused.** Changing only a name sends no email. The invited user chooses a password through the invite link (a weak password is **refused**); after that `update_user` can still change their names but **refuses** a new username or email, and they can be given a role and can work. `resend_invite` works only for a user with no password yet, and is **refused** for one who has set it.
 39. Run `check_integrity`. [no problems reported]
 40. Every successful step above has an `AuditLog` entry, written inside that operation's own transaction. Voids are logged with action `VOID`. A refused step writes nothing.
+41. **Dates** (run before steps 39 and 40). Record an expense dated 3 days ago on an account opened before then: accepted, and it counts in that day's report. A date in the future, more than 30 days back, or before the account's `opening_date` is **refused**. A payment or refund dated before its sale is **refused**, as is a sale dated before its batch started. An expense dated before the money it spends arrived is **refused**, even though today's balance covers it. An Accountant cannot set the lock date. An Admin sets it to yesterday: an entry dated yesterday is **refused**, one dated today is accepted, a void still works and is dated today, and yesterday's revenue and expenses do not change.
 
 At that point the system enforces real business invariants end-to-end — not just CRUD forms wired to a database.
 
@@ -1304,9 +1374,11 @@ At that point the system enforces real business invariants end-to-end — not ju
 
 ## 11. Recommended Build Order
 
-1. `users` — the custom `User` model and `AUTH_USER_MODEL` (before any migration is run), accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `assign_user_permissions` / `deactivate_user` with their last-Admin rules (§3.4)
-2. `audit` — logging foundation (needed by every service after it)
-3. Shared guardrails (§2.4) and the typed error classes (§1.3.1) — money, quantity and text validators; business time zone; farm-date rule and `FARM_BACKDATE_DAYS`; the read-only ledger and void-marker model bases; `request_key` handling; read-only Django admin; PostgreSQL for development and tests (§2.4.5)
+Already in place before step 1 (the pre-build work): the custom `User` model and `AUTH_USER_MODEL`, set before the first migration (§3.1).
+
+1. Shared guardrails (§2.4) and the typed error classes (§1.3.1) — money, quantity and text validators; business time zone; farm-date rule and `FARM_BACKDATE_DAYS`; money-date rule and `MONEY_BACKDATE_DAYS`; the read-only ledger and void-marker model bases; `request_key` handling; read-only Django admin; PostgreSQL for development and tests (§2.4.5)
+2. `audit` — `AuditLog` and `log_event()`, the logging foundation (needed by every service after it, starting with `users`)
+3. `users` — accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `create_user` / `resend_invite` / `update_user` / `assign_user_permissions` / `deactivate_user` with their last-Admin rules, the invite email and welcome page (with `PASSWORD_RESET_TIMEOUT = 86400`), a read-only admin for the user model, the lower-case username constraint, and `audit_user_session` for sign-in and sign-out (§3.2, §3.4)
 4. `crm` — `Customer` (unique phone and email)
 5. `farm` — `Product`
 6. `farm` — `Batch` + `create_batch` + `change_batch_status`
@@ -1315,7 +1387,7 @@ At that point the system enforces real business invariants end-to-end — not ju
 9. `farm` — `QuarantineEvent` + `quarantine_stock` / `start_quarantine` / `void_quarantine` / `release_quarantine`, then add the from-quarantine option to `record_mortality`
 10. `sales` — `Sale` + `create_draft_sale` + `update_draft_sale`
 11. `sales` — `SaleItem` + `add_sale_item` + `remove_sale_item`
-12. `sales` — `confirm_sale`
+12. `finance` — `PeriodLock` + `set_lock_date`, then `sales` — `confirm_sale`
 13. `finance` — `FinancialAccount` + `create_financial_account` / `update_financial_account` / `deactivate_financial_account` + `acquire_account_lock`
 14. `finance` — `FinancialTransaction` + `Payment` + `record_customer_payment`
 15. `finance` — `record_refund` + `void_payment`
@@ -1330,7 +1402,7 @@ At that point the system enforces real business invariants end-to-end — not ju
 24. `check_integrity` command (§2.4.8)
 25. Business-rule/invariant tests, keyed to §10's acceptance scenario (including every refused step), a fixed-figure regression test for every derived formula (§2.1, principle 3), a random-sequence test of the stock and money rules, and a permission test per role, and per pair of roles that are commonly combined, against the §3.4.5 matrix
 26. Screens — each app's `views.py` and `urls.py` wired to its own services per §1.1 and §1.2, with its templates under `web/templates/<app>/`, and the central pages and base layout in `web` (every create form sends a `request_key`)
-27. Move from Excel (§9.1): a cutover snapshot, not the full history. Only open data comes in: customers, financial accounts with their opening balances, each running batch (its true placed quantity and start date, then one `ADJUSTMENT` for birds already gone and one mortality record for deaths so far, both dated on cutover day), and each customer's unpaid balance as one opening balance (`record_opening_balance`, then payments through `record_opening_balance_payment`). Closed batches, past sales and past expenses stay in the Excel archive, so the no-backdating rules of §2.4.2 never need an exception. Everything goes in through the services. Then reconcile counts and balances against the spreadsheet, and run both side by side for a few weeks.
+27. Move from Excel (§9.1): a cutover snapshot, not the full history. Only open data comes in: customers, financial accounts with their opening balances (`opening_date` = cutover day), each running batch (its true placed quantity and start date, then one `ADJUSTMENT` for birds already gone and one mortality record for deaths so far, both dated on cutover day), and each customer's unpaid balance as one opening balance (`record_opening_balance`, then payments through `record_opening_balance_payment`). Closed batches, past sales and past expenses stay in the Excel archive, so the no-backdating rules of §2.4.2 never need an exception. Everything goes in through the services. Then reconcile counts and balances against the spreadsheet, and run both side by side for a few weeks.
 28. API layer (after the demo) — the shared error handler, pagination and token authentication, then each app's `api_views.py`, `serializers.py` and `api_urls.py` (§1.3.5 to §1.3.7)
 29. Chat channels, then the agent (after the API layer; planned in §9.4). Not part of V1.
 

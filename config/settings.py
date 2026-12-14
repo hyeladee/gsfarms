@@ -177,6 +177,14 @@ USE_I18N = True
 USE_TZ = True
 
 
+# Farm events (deaths, quarantine, returns, stock corrections) may be dated up
+# to this many days back.
+FARM_BACKDATE_DAYS = int(os.getenv("FARM_BACKDATE_DAYS", "7"))
+# Money and sales may be dated up to this many days back, so that an entry made
+# late still carries the day it happened.
+MONEY_BACKDATE_DAYS = int(os.getenv("MONEY_BACKDATE_DAYS", "30"))
+
+
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 STATIC_URL = "static/"
