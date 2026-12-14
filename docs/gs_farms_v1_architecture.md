@@ -1220,7 +1220,9 @@ A full accrual/general-ledger system is explicitly out of scope for V1 (§9.3) �
 | entity_type | Choices | one fixed list of model names, for example `SALE`, `MORTALITY`, `BIRD_MOVEMENT`. A name outside the list is refused |
 | entity_id | PositiveIntegerField | — |
 | changed_values | JSONField, nullable | delta dict, e.g. `{"field": {"from": x, "to": y}}` |
-| timestamp | DateTimeField | `auto_now_add=True` |
+| created_at | DateTimeField | auto. When the entry was written |
+
+One database index, on (`entity_type`, `entity_id`), so the history of one record can be found quickly.
 
 ### 8.2 Services (`audit/services.py`)
 

@@ -80,6 +80,7 @@ INSTALLED_APPS = [
     # Defined apps
     "web.apps.WebConfig",
     "users.apps.UsersConfig",
+    "audit.apps.AuditConfig",
 ]
 
 # The custom user model. This must be set before the first migration is run,
