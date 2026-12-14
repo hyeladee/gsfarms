@@ -1,6 +1,13 @@
 from django.db import models
 from django.db.models.functions import Lower
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import AbstractUser, UserManager
+
+
+class LowerCaseUserManager(UserManager):
+    def get_by_natural_key(self, username):
+        # Every sign-in looks the user up here, so "Dave" and "dave" are the
+        # same person on the login page and on the admin login page.
+        return super().get_by_natural_key(username.lower())
 
 
 class User(AbstractUser):
@@ -16,8 +23,26 @@ class User(AbstractUser):
     # AbstractUser allows a blank email. Here it is required.
     email = models.EmailField("email address", max_length=254)
 
+    objects = LowerCaseUserManager()
+
+    @classmethod
+    def normalize_username(cls, username):
+        # Django calls this from create_user and createsuperuser.
+        username = super().normalize_username(username)
+        return username.lower() if isinstance(username, str) else username
+
     class Meta(AbstractUser.Meta):
+        permissions = [
+            (
+                "manage_users",
+                "Can invite, correct, deactivate users and assign roles",
+            ),
+        ]
         constraints = [
+            models.UniqueConstraint(
+                Lower("username"),
+                name="users_user_username_ci_unique",
+            ),
             # Unique ignoring upper/lower case, enforced by the database.
             models.UniqueConstraint(
                 Lower("email"),

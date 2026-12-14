@@ -33,4 +33,6 @@ console_command = '/app/manage.py shell'
   url_prefix = '/static/'
 
 [deploy]
-  release_command = "python manage.py migrate --noinput"
+  # release_command = "python manage.py migrate --noinput"
+  release_command = "sh -c 'python manage.py migrate --noinput && python manage.py setup_roles'"
+  
