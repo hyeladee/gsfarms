@@ -1,0 +1,11 @@
+<p>Hello {{ user.first_name|default:user.username|capfirst }},</p>
+
+<p>An account has been created for you at {{ site_name }}.</p>
+
+<p><a href="{{ link }}">Choose your password</a></p>
+
+<p>The link works for {{ hours }} hours.</p>
+
+<p>Your username: {{ user.username }}</p>
+
+<p>If you were not expecting this, ignore this email.</p>

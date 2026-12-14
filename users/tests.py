@@ -65,10 +65,9 @@ class SignUpIsLockedDownTests(TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(User.objects.count(), 0)
 
-    def test_signup_and_welcome_names_are_gone(self):
-        for name in ("users:signup", "users:welcome"):
-            with self.subTest(name=name), self.assertRaises(NoReverseMatch):
-                reverse(name)
+    def test_signup_name_is_gone(self):
+        with self.assertRaises(NoReverseMatch):
+            reverse("users:signup")
 
 
 class LoginStillWorksTests(TestCase):

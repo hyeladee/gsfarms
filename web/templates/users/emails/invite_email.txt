@@ -1,0 +1,13 @@
+{% autoescape off %}Hello {{ user.first_name|default:user.username|capfirst }},
+
+An account has been created for you at {{ site_name }}.
+
+Use this link to choose your password:
+
+{{ link }}
+
+The link works for {{ hours }} hours.
+
+Your username: {{ user.username }}
+
+If you were not expecting this, ignore this email.{% endautoescape %}

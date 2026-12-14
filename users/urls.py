@@ -8,6 +8,7 @@ app_name = "users"
 urlpatterns = [
     path("login", views.LoginView.as_view(), name="login"),
     path("logout", views.LogoutView.as_view(), name="logout"),
+    path("welcome/<uidb64>/<token>", views.WelcomeView.as_view(), name="welcome"),
     path("password-change", views.PasswordChangeView.as_view(), name="password_change"),
     path(
         "password-change-done",

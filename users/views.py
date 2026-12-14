@@ -1,5 +1,6 @@
-from django.contrib.auth import views as v
 from django.urls import reverse_lazy
+from django.contrib.auth import views as v
+from django.contrib.messages.views import SuccessMessageMixin
 
 
 class LoginView(v.LoginView):
@@ -43,3 +44,11 @@ class PasswordResetConfirmView(v.PasswordResetConfirmView):
 
 class PasswordResetCompleteView(v.PasswordResetCompleteView):
     template_name = "users/password_reset_complete.html"
+
+
+class WelcomeView(SuccessMessageMixin, v.PasswordResetConfirmView):
+    """Where an invite link leads: the new user chooses a password (§3.2)."""
+
+    template_name = "users/welcome.html"
+    success_url = reverse_lazy("users:login")
+    success_message = "Your password is saved. You can now sign in."
