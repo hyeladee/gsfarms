@@ -4,9 +4,7 @@ from functools import partial
 
 from django.db import IntegrityError, transaction
 
-from audit.changes import field_changes
-from audit.models import AuditLog
-from audit.services import log_event
+from audit.services import CREATE, UPDATE, field_changes, log_event
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.validators import (
     NAME_MAX_LENGTH,
@@ -44,7 +42,7 @@ def create_customer(data: CustomerData, user) -> Customer:
             # Another request saved the same phone or email a moment ago.
             _require_free(fields)
             raise
-        log_event(user, AuditLog.Action.CREATE, customer, fields)
+        log_event(user, CREATE, customer, fields)
     return customer
 
 
@@ -72,9 +70,7 @@ def update_customer(customer_id: int, changes: CustomerChanges, user) -> Custome
         except IntegrityError:
             _require_free(changed, exclude_pk=customer.pk)
             raise
-        log_event(
-            user, AuditLog.Action.UPDATE, customer, field_changes(before, changed)
-        )
+        log_event(user, UPDATE, customer, field_changes(before, changed))
     return customer
 
 
