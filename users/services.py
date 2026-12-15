@@ -6,7 +6,6 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.validators import validate_email
 from django.db import IntegrityError, models, transaction
 
 from audit.changes import field_changes
@@ -14,9 +13,9 @@ from audit.models import AuditLog
 from audit.services import log_event
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.validators import (
-    EMAIL_MAX_LENGTH,
     NAME_MAX_LENGTH,
     clean_choice,
+    clean_email,
     clean_text,
 )
 from users.emails import send_invite
@@ -85,7 +84,7 @@ def create_user(data: UserData, user):
     with transaction.atomic():
         fields = {
             "username": _clean_username(data.username),
-            "email": _clean_email(data.email),
+            "email": clean_email(data.email, required=True),
             "first_name": _clean_name(data.first_name, "first_name"),
             "last_name": _clean_name(data.last_name, "last_name"),
         }
@@ -252,18 +251,6 @@ def _clean_username(value: str) -> str:
     return username
 
 
-def _clean_email(value: str) -> str:
-    text = clean_text(value, "email", max_length=EMAIL_MAX_LENGTH, required=True)
-    email = User.objects.normalize_email(text)
-    try:
-        validate_email(email)
-    except ValidationError:
-        raise ValidationFailed(
-            "invalid_email", "Enter a valid email address.", "email"
-        ) from None
-    return email
-
-
 def _clean_name(value: str, field: str) -> str:
     return clean_text(value, field, max_length=NAME_MAX_LENGTH)
 
@@ -271,7 +258,7 @@ def _clean_name(value: str, field: str) -> str:
 def _clean_changes(changes: UserChanges) -> dict[str, str]:
     cleaners = {
         "username": _clean_username,
-        "email": _clean_email,
+        "email": partial(clean_email, required=True),
         "first_name": partial(_clean_name, field="first_name"),
         "last_name": partial(_clean_name, field="last_name"),
     }

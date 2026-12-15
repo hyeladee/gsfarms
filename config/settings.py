@@ -81,6 +81,7 @@ INSTALLED_APPS = [
     "web.apps.WebConfig",
     "users.apps.UsersConfig",
     "audit.apps.AuditConfig",
+    "crm.apps.CrmConfig",
 ]
 
 # The custom user model. This must be set before the first migration is run,

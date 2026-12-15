@@ -470,12 +470,16 @@ V1 has no per-branch or per-owner rules, and nothing in V1 blocks adding them. W
 | Field | Type | Notes |
 |---|---|---|
 | name | CharField | required, not blank, 120 characters at most |
-| phone | CharField | optional. Saved in one form (digits with country code, for example `+2348012345678`; a leading `0` becomes `+234`; 8 to 15 digits). Unique when given |
+| phone | CharField | optional. Saved in one form, `+` then the country code and number, for example `+2348012345678` (rules below). Unique when given |
 | email | EmailField | optional. Unique when given (ignoring case) |
 | address | TextField | — |
 | notes | TextField | — |
-| user_account | ForeignKey → `users.User` | nullable, unique — links an offline customer profile to a future storefront account without duplicating data |
+| user_account | OneToOneField → `users.User` | nullable, `PROTECT` — links an offline customer profile to a future storefront account without duplicating data. Unused in V1 |
 | created_at / updated_at | DateTimeField | auto |
+
+A missing phone or email is stored as `NULL`, never as empty text, so any number of customers can have none.
+
+**Phone rules.** Spaces, dots, hyphens and brackets are removed. Then: a leading `+` is kept; a leading `00` becomes `+`; a single leading `0` becomes `+234`; a number starting `234` gets a `+`; any other number without `+` is refused, because its country is unknown. A `0` straight after `+234` is dropped (`+234 (0)801...`). What follows `+` must be 8 to 15 digits and not start with `0`.
 
 Relationship: `Customer 1 ─── N Sale` (FK lives on `sales.Sale`).
 
@@ -500,6 +504,8 @@ Relationship: `Customer 1 ─── N Sale` (FK lives on `sales.Sale`).
 **`update_customer(customer_id, changes, user)`**
 - **Permission:** `crm.change_customer`
 - `changes` is a `CustomerChanges` (§1.3.3). Updates the given fields, under the same rules as `create_customer`; `changes` is used to build the audit diff (`{"field": {"from": x, "to": y}}`) computed inside the same transaction as the write.
+- **Preconditions:** the customer exists; `changes` changes at least one value (an update that changes nothing is refused). A `phone` or `email` sent as `None` or blank is cleared.
+- Locks the customer row first, so the recorded old values are the ones replaced.
 - Atomic + audited.
 
 There is no customer-deletion service — customers with sales history are never removed; an `active`/archived flag can be added later without changing this contract.

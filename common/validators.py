@@ -5,8 +5,13 @@ Every service calls these before it writes. Each function returns the cleaned
 value, or raises ValidationFailed naming the field.
 """
 
+import re
 from collections.abc import Collection
 from decimal import Decimal
+
+from django.contrib.auth.base_user import BaseUserManager
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 
 from common.errors import ValidationFailed
 
@@ -26,6 +31,11 @@ PHONE_MAX_LENGTH = 20
 EMAIL_MAX_LENGTH = 254
 REASON_MAX_LENGTH = 500  # reasons and mortality cause
 NOTES_MAX_LENGTH = 2000  # notes and address
+
+# A leading 0 means a local number in this country (Nigeria).
+COUNTRY_CODE = "234"
+# Room for the spaces and brackets people type, before they are removed.
+PHONE_INPUT_MAX_LENGTH = 40
 
 
 def clean_money(value: Decimal | int, field: str, *, allow_zero: bool = False) -> Decimal:
@@ -134,3 +144,49 @@ def clean_choice(value: str, choices: Collection[str], field: str) -> str:
     if not isinstance(value, str) or value not in choices:
         raise ValidationFailed("invalid_choice", "Choose a listed value.", field)
     return value
+
+
+def clean_email(value: str | None, field: str = "email", *, required: bool = False) -> str:
+    """A valid address with its domain in lower case, or "" if none was given."""
+    text = clean_text(value, field, max_length=EMAIL_MAX_LENGTH, required=required)
+    if not text:
+        return ""
+    email = BaseUserManager.normalize_email(text)
+    try:
+        validate_email(email)
+    except ValidationError:
+        raise ValidationFailed(
+            "invalid_email", "Enter a valid email address.", field
+        ) from None
+    return email
+
+
+def clean_phone(value: str | None, field: str = "phone", *, required: bool = False) -> str:
+    """
+    One saved form for a phone number, "+2348012345678", so the same number
+    typed two ways cannot be saved twice. "" if none was given.
+    """
+    text = clean_text(value, field, max_length=PHONE_INPUT_MAX_LENGTH, required=required)
+    if not text:
+        return ""
+    number = re.sub(r"[\s.()-]", "", text)
+    if number.startswith("+"):
+        digits = number[1:]
+    elif number.startswith("00"):
+        digits = number[2:]
+    elif number.startswith("0"):
+        digits = COUNTRY_CODE + number[1:]
+    elif number.startswith(COUNTRY_CODE):
+        digits = number
+    else:
+        raise ValidationFailed(
+            "invalid_phone", "Start the number with 0 or + and the country code.", field
+        )
+    # "+234 (0)801..." carries the local 0 as well as the country code.
+    if digits.startswith(COUNTRY_CODE):
+        digits = COUNTRY_CODE + digits[len(COUNTRY_CODE) :].lstrip("0")
+    # [0-9], not isdigit(), which also accepts digits of other scripts.
+    # A country code never starts with 0.
+    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits):
+        raise ValidationFailed("invalid_phone", "Enter a valid phone number.", field)
+    return "+" + digits
