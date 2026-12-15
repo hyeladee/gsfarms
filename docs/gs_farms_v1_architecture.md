@@ -49,6 +49,7 @@ This is a rule about writing, not a limit on how a page is built:
 
 - **Views and URLs belong to the app.** Each app that has screens has its own `views.py` and `urls.py`, and its views call that app's own services. The project's `config/urls.py` includes each app's URLs under a namespace (for example `users:` for `users`, `sales:` for `sales`). A screen lives in the app that owns the service it calls, even when it is reached from another app's page (a payment screen is in `finance`, even if it opens from a sale).
 - **Pages that show data from several apps** (a customer page with its balance) read through that data's owning app, using its selectors, never its tables (§4.2). They write only through the owning app's services.
+- **One public door per app.** An app imports another app's code only from that app's `services.py`, its `selectors.py` (for reading) or its `shapes.py` (the named inputs and results of its services, §1.3.3). It never imports another app's `models.py` or any other module of it, so an app can reorganise its insides without touching the apps that use it. `common` is shared by everyone and is the exception. A foreign key to another app's model is a text reference (for example `"crm.Customer"`), not an import, so it is allowed, in models and in migrations. Tests may read any app's models to check results. `audit` is the one that offers more than services: §8.2 lists what it offers.
 - **`web` holds all templates**, in `web/templates/<app>/...` (for example `web/templates/users/login.html`, used by `users` views as `"users/login.html"`). `web` is in `INSTALLED_APPS` and template loading from apps is on, so Django finds them with no extra settings. The folder name is the namespace: one folder per app avoids two apps owning a file with the same name, where the first app in `INSTALLED_APPS` would silently win.
 - **`web` also holds the base layout** (`base.html`), the shared static files, and the views and URLs of central pages that belong to no single app (home, dashboard). It does not route for other apps.
 - None of this changes the rules of §1.1: a view calls one service per user action and never makes a business decision.
@@ -310,7 +311,7 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 - `changes` is a `UserChanges` (§1.3.3); a key that is left out is not changed. It fixes typos made when a user was invited.
 - **Preconditions:** the user exists and is active; `changes` names at least one field. `first_name` and `last_name` can be changed at any time. `username` and `email` can be changed **only while the invite is pending** (the user has not set a password yet); after that they are refused. A new username is saved in lower case and must be valid and unique ignoring case; a new email must be valid and unique ignoring case.
 - **If the email changed,** a new invite is sent to the new address after commit (§3.2 `create_user`). Django puts the email into the invite token, so every link sent to the old address stops working at once. A change to the username or names sends no email.
-- Atomic + audited: action `UPDATE`, entity `USER`, with one `{"field": {"from": x, "to": y}}` entry per changed field (§8.1).
+- Atomic + audited: action `UPDATE`, entity `USER`, with one `{"field": {"from": x, "to": y}}` entry per changed field, built by `audit.services.field_changes` (§8.1, §8.2).
 
 **`assign_user_permissions(target_user_id, group_id, action, user)`**
 - **Permission:** `users.manage_users`
@@ -470,12 +471,16 @@ V1 has no per-branch or per-owner rules, and nothing in V1 blocks adding them. W
 | Field | Type | Notes |
 |---|---|---|
 | name | CharField | required, not blank, 120 characters at most |
-| phone | CharField | optional. Saved in one form (digits with country code, for example `+2348012345678`; a leading `0` becomes `+234`; 8 to 15 digits). Unique when given |
+| phone | CharField | optional. Saved in one form, `+` then the country code and number, for example `+2348012345678` (rules below). Unique when given |
 | email | EmailField | optional. Unique when given (ignoring case) |
 | address | TextField | — |
 | notes | TextField | — |
-| user_account | ForeignKey → `users.User` | nullable, unique — links an offline customer profile to a future storefront account without duplicating data |
+| user_account | OneToOneField → `users.User` | nullable, `PROTECT` — links an offline customer profile to a future storefront account without duplicating data. Unused in V1 |
 | created_at / updated_at | DateTimeField | auto |
+
+A missing phone or email is stored as `NULL`, never as empty text, so any number of customers can have none.
+
+**Phone rules.** Spaces, dots, hyphens and brackets are removed. Then: a leading `+` is kept; a leading `00` becomes `+`; a single leading `0` becomes `+234`; a number starting `234` gets a `+`; any other number without `+` is refused, because its country is unknown. A `0` straight after `+234` is dropped (`+234 (0)801...`). What follows `+` must be 8 to 15 digits and not start with `0`.
 
 Relationship: `Customer 1 ─── N Sale` (FK lives on `sales.Sale`).
 
@@ -499,7 +504,9 @@ Relationship: `Customer 1 ─── N Sale` (FK lives on `sales.Sale`).
 
 **`update_customer(customer_id, changes, user)`**
 - **Permission:** `crm.change_customer`
-- `changes` is a `CustomerChanges` (§1.3.3). Updates the given fields, under the same rules as `create_customer`; `changes` is used to build the audit diff (`{"field": {"from": x, "to": y}}`) computed inside the same transaction as the write.
+- `changes` is a `CustomerChanges` (§1.3.3). Updates the given fields, under the same rules as `create_customer`; `changes` is used to build the audit diff (`{"field": {"from": x, "to": y}}`) computed inside the same transaction as the write, with `audit.services.field_changes` (§8.2).
+- **Preconditions:** the customer exists; `changes` changes at least one value (an update that changes nothing is refused). A `phone` or `email` sent as `None` or blank is cleared.
+- Locks the customer row first, so the recorded old values are the ones replaced.
 - Atomic + audited.
 
 There is no customer-deletion service — customers with sales history are never removed; an `active`/archived flag can be added later without changing this contract.
@@ -1231,6 +1238,7 @@ One database index, on (`entity_type`, `entity_id`), so the history of one recor
 - The single entry point every other app's service calls, at the end of its own atomic block, for every auditable mutation.
 - Does **not** open its own transaction — participates in whatever `transaction.atomic()` block its caller is already inside (see §2.2, the Atomic-Audit Rule, which this function makes true by construction).
 - Never called directly from a view — only from other apps' services.
+- **What `audit.services` offers to other apps** (one public door, §1.2): `log_event`; `field_changes(before, after)`, which builds the `{"field": {"from": x, "to": y}}` entry of an update from the old and new values (money as text, dates as ISO dates), listing only fields that differ; and the action names (`CREATE`, `UPDATE`, `DELETE`, `CONFIRM`, `CANCEL`, `VOID`, `LOGIN`, `LOGOUT`). Other apps import these from `audit.services` and never from `audit.models` or `audit.changes`.
 - **Preconditions:** it is running inside a transaction; `user` is an active, signed-in user; `entity` has been saved (it has an id); `action` and `entity_type` are from the lists above; `delta` can be saved as JSON (money is written as text, dates as ISO dates). A failed precondition raises an error, so the business write rolls back with it.
 
 ### 8.3 Derived values

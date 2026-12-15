@@ -6,17 +6,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.validators import validate_email
 from django.db import IntegrityError, models, transaction
 
-from audit.changes import field_changes
-from audit.models import AuditLog
-from audit.services import log_event
+from audit.services import CREATE, LOGIN, LOGOUT, UPDATE, field_changes, log_event
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.validators import (
-    EMAIL_MAX_LENGTH,
     NAME_MAX_LENGTH,
     clean_choice,
+    clean_email,
     clean_text,
 )
 from users.emails import send_invite
@@ -68,7 +65,7 @@ def audit_user_session(user_id: int, action_type: str) -> None:
     """
     clean_choice(
         action_type,
-        (AuditLog.Action.LOGIN, AuditLog.Action.LOGOUT),
+        (LOGIN, LOGOUT),
         "action_type",
     )
     with transaction.atomic():
@@ -85,7 +82,7 @@ def create_user(data: UserData, user):
     with transaction.atomic():
         fields = {
             "username": _clean_username(data.username),
-            "email": _clean_email(data.email),
+            "email": clean_email(data.email, required=True),
             "first_name": _clean_name(data.first_name, "first_name"),
             "last_name": _clean_name(data.last_name, "last_name"),
         }
@@ -99,7 +96,7 @@ def create_user(data: UserData, user):
             # Another request saved the same name or email a moment ago.
             _require_free(fields)
             raise
-        log_event(user, AuditLog.Action.CREATE, new_user, fields)
+        log_event(user, CREATE, new_user, fields)
         transaction.on_commit(partial(send_invite, new_user.pk))
     return new_user
 
@@ -114,7 +111,7 @@ def resend_invite(target_user_id: int, user):
                 "invite_accepted",
                 'This user has a password. They can use "Forgot password".',
             )
-        log_event(user, AuditLog.Action.UPDATE, target, {"note": "invite resent"})
+        log_event(user, UPDATE, target, {"note": "invite resent"})
         transaction.on_commit(partial(send_invite, target.pk))
     return target
 
@@ -146,7 +143,7 @@ def update_user(target_user_id: int, changes: UserChanges, user):
         except IntegrityError:
             _require_free(changed, exclude_pk=target.pk)
             raise
-        log_event(user, AuditLog.Action.UPDATE, target, field_changes(before, changed))
+        log_event(user, UPDATE, target, field_changes(before, changed))
         # The token includes the email, so links sent to the old one now fail.
         if "email" in changed:
             transaction.on_commit(partial(send_invite, target.pk))
@@ -183,7 +180,7 @@ def assign_user_permissions(target_user_id: int, group_id: int, action: str, use
             target.groups.remove(role)
         log_event(
             user,
-            AuditLog.Action.UPDATE,
+            UPDATE,
             target,
             {"role": role.name, "action": action},
         )
@@ -205,7 +202,7 @@ def deactivate_user(target_user_id: int, user):
         target.save(update_fields=["is_active"])
         log_event(
             user,
-            AuditLog.Action.UPDATE,
+            UPDATE,
             target,
             field_changes({"is_active": True}, {"is_active": False}),
         )
@@ -252,18 +249,6 @@ def _clean_username(value: str) -> str:
     return username
 
 
-def _clean_email(value: str) -> str:
-    text = clean_text(value, "email", max_length=EMAIL_MAX_LENGTH, required=True)
-    email = User.objects.normalize_email(text)
-    try:
-        validate_email(email)
-    except ValidationError:
-        raise ValidationFailed(
-            "invalid_email", "Enter a valid email address.", "email"
-        ) from None
-    return email
-
-
 def _clean_name(value: str, field: str) -> str:
     return clean_text(value, field, max_length=NAME_MAX_LENGTH)
 
@@ -271,7 +256,7 @@ def _clean_name(value: str, field: str) -> str:
 def _clean_changes(changes: UserChanges) -> dict[str, str]:
     cleaners = {
         "username": _clean_username,
-        "email": _clean_email,
+        "email": partial(clean_email, required=True),
         "first_name": partial(_clean_name, field="first_name"),
         "last_name": partial(_clean_name, field="last_name"),
     }

@@ -5,10 +5,22 @@ from typing import Any
 
 from django.db import models
 
+from audit.changes import field_changes  # noqa: F401  (offered to other apps)
 from audit.models import AuditLog
 from common.transactions import require_transaction
 
 Entity = AuditLog.EntityType
+
+# What other apps may import from audit: log_event, field_changes and these
+# action names. They import them from here and from nowhere else in audit.
+CREATE = AuditLog.Action.CREATE
+UPDATE = AuditLog.Action.UPDATE
+DELETE = AuditLog.Action.DELETE
+CONFIRM = AuditLog.Action.CONFIRM
+CANCEL = AuditLog.Action.CANCEL
+VOID = AuditLog.Action.VOID
+LOGIN = AuditLog.Action.LOGIN
+LOGOUT = AuditLog.Action.LOGOUT
 
 # Which entity type each model is logged as. Written as "app.Model" text, so
 # audit does not import the other apps.

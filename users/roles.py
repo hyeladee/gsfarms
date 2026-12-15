@@ -16,14 +16,17 @@ SALES_STAFF = "Sales Staff"
 ACCOUNTANT = "Accountant"
 VIEWER = "Viewer"
 
+_EDIT_CUSTOMERS = frozenset(
+    {"crm.add_customer", "crm.change_customer", "crm.view_customer"}
+)
+
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
-    ADMIN: frozenset(
-        {"users.manage_users", "users.view_user", "audit.view_auditlog"}
-    ),
+    ADMIN: frozenset({"users.manage_users", "users.view_user", "audit.view_auditlog"})
+    | _EDIT_CUSTOMERS,
     FARM_MANAGER: frozenset(),
     FARM_STAFF: frozenset(),
-    SALES_MANAGER: frozenset(),
-    SALES_STAFF: frozenset(),
-    ACCOUNTANT: frozenset(),
-    VIEWER: frozenset({"users.view_user", "audit.view_auditlog"}),
+    SALES_MANAGER: _EDIT_CUSTOMERS,
+    SALES_STAFF: _EDIT_CUSTOMERS,
+    ACCOUNTANT: frozenset({"crm.view_customer"}),
+    VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"}),
 }
