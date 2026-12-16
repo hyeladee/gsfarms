@@ -20,13 +20,18 @@ _EDIT_CUSTOMERS = frozenset(
     {"crm.add_customer", "crm.change_customer", "crm.view_customer"}
 )
 
+_VIEW_PRODUCTS = frozenset({"farm.view_product"})
+_EDIT_PRODUCTS = frozenset({"farm.add_product", "farm.change_product"}) | _VIEW_PRODUCTS
+
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMIN: frozenset({"users.manage_users", "users.view_user", "audit.view_auditlog"})
-    | _EDIT_CUSTOMERS,
-    FARM_MANAGER: frozenset(),
-    FARM_STAFF: frozenset(),
-    SALES_MANAGER: _EDIT_CUSTOMERS,
-    SALES_STAFF: _EDIT_CUSTOMERS,
-    ACCOUNTANT: frozenset({"crm.view_customer"}),
-    VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"}),
+    | _EDIT_CUSTOMERS
+    | _EDIT_PRODUCTS,
+    FARM_MANAGER: _EDIT_PRODUCTS,
+    FARM_STAFF: _VIEW_PRODUCTS,
+    SALES_MANAGER: _EDIT_CUSTOMERS | _VIEW_PRODUCTS,
+    SALES_STAFF: _EDIT_CUSTOMERS | _VIEW_PRODUCTS,
+    ACCOUNTANT: frozenset({"crm.view_customer"}) | _VIEW_PRODUCTS,
+    VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"})
+    | _VIEW_PRODUCTS,
 }
