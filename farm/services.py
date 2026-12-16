@@ -1,18 +1,40 @@
 """Farm services (architecture doc §5.3)."""
 
+import datetime
 import re
 from functools import partial
 
 from django.db import IntegrityError, transaction
 
 from audit.services import CREATE, UPDATE, field_changes, log_event
+from common.dates import today
 from common.errors import Conflict, NotFound, ValidationFailed
-from common.validators import CODE_MAX_LENGTH, NAME_MAX_LENGTH, clean_text
-from farm.models import Product
+from common.request_keys import clean_request_key
+from common.transactions import require_transaction
+from common.validators import (
+    CODE_MAX_LENGTH,
+    NAME_MAX_LENGTH,
+    NOTES_MAX_LENGTH,
+    clean_choice,
+    clean_quantity,
+    clean_signed_quantity,
+    clean_text,
+)
+from farm.models import (
+    NEGATIVE_TYPES,
+    NO_REFERENCE_TYPES,
+    POSITIVE_TYPES,
+    Batch,
+    BirdMovement,
+    Product,
+)
+from farm.selectors import available_quantity, quarantined_quantity
 from farm.shapes import ProductChanges
 from users.services import authorize
 
-_SKU_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+_CODE_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+# The largest value a PositiveIntegerField can hold.
+_MAX_ID = 2_147_483_647
 
 
 def create_product(name: str, user, sku: str | None = None) -> Product:
@@ -63,19 +85,26 @@ def _clean_name(value: str) -> str:
     return clean_text(value, "name", max_length=NAME_MAX_LENGTH, required=True)
 
 
-def _clean_sku(value: str | None) -> str | None:
-    """Letters, digits, hyphen and underscore, saved in capitals. None if blank."""
-    text = clean_text(value, "sku", max_length=CODE_MAX_LENGTH)
+def _clean_code(value: str | None, field: str, *, required: bool = False) -> str:
+    """
+    A sku or batch code: letters, digits, hyphen and underscore, saved in
+    capitals. "" if none was given and none is required.
+    """
+    text = clean_text(value, field, max_length=CODE_MAX_LENGTH, required=required)
     if not text:
-        return None
+        return ""
     # Checked before upper(), which turns some other letters into ASCII ones.
-    if not _SKU_PATTERN.fullmatch(text):
+    if not _CODE_PATTERN.fullmatch(text):
         raise ValidationFailed(
-            "invalid_sku",
+            f"invalid_{field}",
             "Use letters, digits, hyphen and underscore only, with no spaces.",
-            "sku",
+            field,
         )
     return text.upper()
+
+
+def _clean_sku(value: str | None) -> str | None:
+    return _clean_code(value, "sku") or None
 
 
 def _clean_is_active(value: bool) -> bool:
@@ -104,9 +133,7 @@ def _clean_changes(changes: ProductChanges) -> dict[str, str | bool | None]:
     return cleaned
 
 
-def _require_free(
-    fields: dict[str, object], exclude_pk: int | None = None
-) -> None:
+def _require_free(fields: dict[str, object], exclude_pk: int | None = None) -> None:
     """Refuse a sku another product has, and say whose it is."""
     sku = fields.get("sku")
     if sku is None:
@@ -115,4 +142,230 @@ def _require_free(
     if other is not None:
         raise Conflict(
             "sku_taken", f"That SKU belongs to {other.name} (product {other.pk})."
+        )
+
+
+# ----------------------------------------------------------------- batches
+
+_PLANNED = Batch.Status.PLANNED
+_ACTIVE = Batch.Status.ACTIVE
+_COMPLETED = Batch.Status.COMPLETED
+_CANCELLED = Batch.Status.CANCELLED
+# The status changes that are allowed (§2.4.3). Anything else is refused.
+_ALLOWED_STATUS_CHANGES = {
+    (_PLANNED, _ACTIVE),
+    (_PLANNED, _CANCELLED),
+    (_ACTIVE, _COMPLETED),
+    (_ACTIVE, _CANCELLED),
+}
+
+
+def create_batch(
+    product_id: int,
+    code: str,
+    initial_qty: int,
+    start_date: datetime.date,
+    user,
+    notes: str | None = None,
+    status: str = "ACTIVE",
+) -> Batch:
+    authorize(user, "farm.add_batch")
+    with transaction.atomic():
+        fields = {
+            "code": _clean_code(code, "code", required=True),
+            "initial_quantity": clean_quantity(initial_qty, "initial_qty"),
+            "start_date": _require_date(start_date, "start_date"),
+            "status": clean_choice(status, (_PLANNED, _ACTIVE), "status"),
+            "notes": clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH),
+        }
+        if fields["start_date"] > today() and fields["status"] != _PLANNED:
+            raise ValidationFailed(
+                "start_in_future",
+                "Only a planned batch can start in the future.",
+                "start_date",
+            )
+        product = Product.objects.filter(pk=product_id).first()
+        if product is None:
+            raise NotFound("Product", product_id)
+        if not product.is_active:
+            raise Conflict("product_inactive", "This product is not active.")
+        _require_code_free(fields["code"])
+        try:
+            # A nested block, so the duplicate check below can still query.
+            with transaction.atomic():
+                batch = Batch.objects.create(product=product, **fields)
+        except IntegrityError:
+            # Another request saved the same code a moment ago.
+            _require_code_free(fields["code"])
+            raise
+        post_bird_movement(
+            batch.pk,
+            fields["initial_quantity"],
+            BirdMovement.Type.INITIAL,
+            None,
+            fields["start_date"],
+            user,
+        )
+        log_event(
+            user,
+            CREATE,
+            batch,
+            {
+                "product_id": product.pk,
+                "code": fields["code"],
+                "initial_quantity": fields["initial_quantity"],
+                "start_date": fields["start_date"].isoformat(),
+                "status": fields["status"],
+                "notes": fields["notes"],
+            },
+        )
+    return batch
+
+
+def change_batch_status(batch_id: int, new_status: str, user) -> Batch:
+    authorize(user, "farm.change_batch")
+    with transaction.atomic():
+        new = clean_choice(new_status, Batch.Status.values, "new_status")
+        batch = acquire_batch_lock(batch_id)
+        old = batch.status
+        if new == old:
+            raise ValidationFailed("nothing_to_change", "Nothing was changed.")
+        if (old, new) not in _ALLOWED_STATUS_CHANGES:
+            raise Conflict(
+                "status_change_not_allowed", f"A {old} batch cannot become {new}."
+            )
+        if new == _ACTIVE and batch.start_date > today():
+            raise Conflict(
+                "start_in_future", "The batch cannot be active before its start date."
+            )
+        if new == _COMPLETED and (
+            available_quantity(batch.pk) != 0 or quarantined_quantity(batch.pk) != 0
+        ):
+            raise Conflict(
+                "stock_left",
+                "A batch can be completed only when no birds are left to sell "
+                "and none are in quarantine.",
+            )
+        # Build step 12 adds the rule for CANCELLED: refuse when a confirmed
+        # sale uses the batch. No sale can exist before that step.
+        batch.status = new
+        batch.save(update_fields=["status"])
+        log_event(user, UPDATE, batch, field_changes({"status": old}, {"status": new}))
+    return batch
+
+
+def acquire_batch_lock(batch_id: int) -> Batch:
+    """
+    Lock the batch row until the caller's transaction ends, so two requests
+    cannot both spend the same birds (§2.1, principle 7). Internal: no
+    permission check. Call it before reading any stock figure you will act on.
+    """
+    require_transaction()
+    batch = Batch.objects.select_for_update().filter(pk=batch_id).first()
+    if batch is None:
+        raise NotFound("Batch", batch_id)
+    return batch
+
+
+def post_bird_movement(
+    batch_id: int,
+    signed_qty: int,
+    move_type: str,
+    reference_id: int | None,
+    date: datetime.date,
+    user,
+    notes: str | None = None,
+    request_key=None,
+) -> BirdMovement:
+    """
+    The only way to write a bird movement (§5.3). Internal: no permission
+    check, and it refuses to run outside a transaction. `date` is the business
+    date of the event, given by the calling service. `request_key` is passed
+    only by adjust_stock (§2.4.6).
+    """
+    require_transaction()
+    kind = clean_choice(move_type, BirdMovement.Type.values, "type")
+    quantity = clean_signed_quantity(signed_qty, "signed_qty")
+    if (kind in POSITIVE_TYPES and quantity < 0) or (
+        kind in NEGATIVE_TYPES and quantity > 0
+    ):
+        raise ValidationFailed(
+            "wrong_sign",
+            f"A {kind} movement must be "
+            f"{'positive' if kind in POSITIVE_TYPES else 'negative'}.",
+            "signed_qty",
+        )
+    reference = _clean_reference(kind, reference_id)
+    day = _require_date(date, "date")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH)
+    key = clean_request_key(request_key)
+    if not Batch.objects.filter(pk=batch_id).exists():
+        raise NotFound("Batch", batch_id)
+    movement = BirdMovement.objects.create(
+        batch_id=batch_id,
+        quantity=quantity,
+        type=kind,
+        reference_id=reference,
+        date=day,
+        notes=text,
+        created_by=user,
+        request_key=key,
+    )
+    # The last line of defence for stock (§5.3). Callers check first, under the
+    # batch lock, so reaching this means a bug or a missing lock.
+    if available_quantity(batch_id) < 0:
+        raise Conflict("insufficient_stock", "There are not enough birds available.")
+    log_event(
+        user,
+        CREATE,
+        movement,
+        {
+            "batch_id": batch_id,
+            "quantity": quantity,
+            "type": kind,
+            "reference_id": reference,
+            "date": day.isoformat(),
+            "notes": text,
+        },
+    )
+    return movement
+
+
+def _clean_reference(kind: str, reference_id: int | None) -> int | None:
+    if kind in NO_REFERENCE_TYPES:
+        if reference_id is not None:
+            raise ValidationFailed(
+                "reference_not_allowed",
+                f"A {kind} movement has no reference.",
+                "reference_id",
+            )
+        return None
+    if reference_id is None:
+        raise ValidationFailed(
+            "reference_required",
+            f"A {kind} movement needs the record that caused it.",
+            "reference_id",
+        )
+    if (
+        isinstance(reference_id, bool)
+        or not isinstance(reference_id, int)
+        or not 1 <= reference_id <= _MAX_ID
+    ):
+        raise ValidationFailed("invalid_type", "Enter a whole number.", "reference_id")
+    return reference_id
+
+
+def _require_date(value: datetime.date, field: str) -> datetime.date:
+    # datetime is a subclass of date, and must not slip through.
+    if isinstance(value, datetime.datetime) or not isinstance(value, datetime.date):
+        raise ValidationFailed("invalid_type", "Enter a date.", field)
+    return value
+
+
+def _require_code_free(code: str) -> None:
+    """Refuse a batch code another batch has, and say which batch."""
+    other = Batch.objects.filter(code__iexact=code).first()
+    if other is not None:
+        raise Conflict(
+            "code_taken", f"That batch code is already used (batch {other.pk})."
         )

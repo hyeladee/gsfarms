@@ -542,7 +542,7 @@ A `Product` is something the farm sells. Feed and medicine are not products; the
 
 | Field | Type | Notes |
 |---|---|---|
-| code | CharField | unique (ignoring case), saved in capitals, 40 characters at most |
+| code | CharField | required. Letters, digits, hyphen and underscore only (same rule as `sku`); saved in capitals; 40 characters at most; unique (ignoring case) |
 | product | ForeignKey → `Product` | required, `PROTECT` |
 | start_date | DateField | required. Not after today, unless the batch is `PLANNED` (§2.4.2) |
 | initial_quantity | PositiveIntegerField | `1` to `1,000,000` |
@@ -630,12 +630,13 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 ### 5.3 Services (`farm/services.py`)
 
-**`post_bird_movement(batch_id, signed_qty, move_type, reference_id, date, user, notes=None)`**
+**`post_bird_movement(batch_id, signed_qty, move_type, reference_id, date, user, notes=None, request_key=None)`**
 - **Permission:** none. Internal, callable only from other services (`farm`, `sales`), never from views.
 - The **sole secure gateway** for mutating flock size. No app — including `sales` — ever calls `BirdMovement.objects.create()` directly; this function is the only permitted write path, and that restriction is enforced by code convention/review, not just documentation.
 - `date` is the business date of the event, given by the calling service (the table in §5.1 says which).
+- `request_key` is passed only by `adjust_stock`, which stores it on the movement (§5.1, `request_key`). Every other caller leaves it empty.
 - **Checks before writing:** it is running inside a transaction; the batch exists; `signed_qty` is not zero and within `MAX_QTY`; the sign matches `move_type`; `reference_id` is given for every type except `INITIAL` and `ADJUSTMENT`, and empty for those two.
-- **Check after writing:** the batch's `available_quantity` is still `>= 0`, otherwise it raises an error and the whole transaction rolls back. This is the last line of defence for stock. Callers therefore post their steps in an order that never passes through a negative figure (for example, a mortality from quarantine writes its `DIED` event before its movement).
+- **Check after writing:** the batch's `available_quantity` is still `>= 0`, otherwise it raises `Conflict` (`insufficient_stock`) and the whole transaction rolls back. This is the last line of defence for stock. Callers therefore post their steps in an order that never passes through a negative figure (for example, a mortality from quarantine writes its `DIED` event before its movement).
 - Atomic + audited.
 
 **`acquire_batch_lock(batch_id)`**
@@ -646,7 +647,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`create_batch(product_id, code, initial_qty, start_date, user, notes=None, status="ACTIVE")`**
 - **Permission:** `farm.add_batch`
-- **Preconditions:** the product exists and is active; `code` is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.4.2 (a future date needs `PLANNED`).
+- **Preconditions:** the product exists and is active; `code` is given, uses only letters, digits, hyphen and underscore (40 characters at most), and is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.4.2 (a future date needs `PLANNED`).
 - **(Atomic)** Creates the `Batch` row → calls `post_bird_movement(type=INITIAL, quantity=+initial_qty, date=start_date)` → logs to `audit`.
 - A `PLANNED` batch already counts its birds as live, but nothing can be sold from it until it is moved to `ACTIVE`.
 
@@ -1394,8 +1395,8 @@ Already in place before step 1 (the pre-build work): the custom `User` model and
 3. `users` — accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `create_user` / `resend_invite` / `update_user` / `assign_user_permissions` / `deactivate_user` with their last-Admin rules, the invite email and welcome page (with `PASSWORD_RESET_TIMEOUT = 86400`), a read-only admin for the user model, the lower-case username constraint, and `audit_user_session` for sign-in and sign-out (§3.2, §3.4)
 4. `crm` — `Customer` (unique phone and email)
 5. `farm` — `Product`
-6. `farm` — `Batch` + `create_batch` + `change_batch_status`
-7. `farm` — `BirdMovement` + `post_bird_movement` + `acquire_batch_lock`
+6. `farm` — `Batch` + `BirdMovement` + `post_bird_movement` + `acquire_batch_lock` + `create_batch` + `change_batch_status`, built together because `create_batch` posts the opening movement (§5.3). Checks that need later records are added with them: quarantine at step 9 (the `COMPLETED` rule) and confirmed sales at step 12 (the `CANCELLED` rule)
+7. (built together with step 6; the number is kept so the later steps keep theirs)
 8. `farm` — `MortalityRecord` + `record_mortality` (normal case) + `void_mortality` + `adjust_stock`
 9. `farm` — `QuarantineEvent` + `quarantine_stock` / `start_quarantine` / `void_quarantine` / `release_quarantine`, then add the from-quarantine option to `record_mortality`
 10. `sales` — `Sale` + `create_draft_sale` + `update_draft_sale`

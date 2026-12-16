@@ -23,15 +23,23 @@ _EDIT_CUSTOMERS = frozenset(
 _VIEW_PRODUCTS = frozenset({"farm.view_product"})
 _EDIT_PRODUCTS = frozenset({"farm.add_product", "farm.change_product"}) | _VIEW_PRODUCTS
 
+_VIEW_BATCHES = frozenset({"farm.view_batch"})
+_EDIT_BATCHES = frozenset({"farm.add_batch", "farm.change_batch"}) | _VIEW_BATCHES
+_VIEW_MOVEMENTS = frozenset({"farm.view_birdmovement"})
+
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMIN: frozenset({"users.manage_users", "users.view_user", "audit.view_auditlog"})
     | _EDIT_CUSTOMERS
-    | _EDIT_PRODUCTS,
-    FARM_MANAGER: _EDIT_PRODUCTS,
-    FARM_STAFF: _VIEW_PRODUCTS,
-    SALES_MANAGER: _EDIT_CUSTOMERS | _VIEW_PRODUCTS,
-    SALES_STAFF: _EDIT_CUSTOMERS | _VIEW_PRODUCTS,
-    ACCOUNTANT: frozenset({"crm.view_customer"}) | _VIEW_PRODUCTS,
+    | _EDIT_PRODUCTS
+    | _EDIT_BATCHES
+    | _VIEW_MOVEMENTS,
+    FARM_MANAGER: _EDIT_PRODUCTS | _EDIT_BATCHES | _VIEW_MOVEMENTS,
+    FARM_STAFF: _VIEW_PRODUCTS | _VIEW_BATCHES | _VIEW_MOVEMENTS,
+    SALES_MANAGER: _EDIT_CUSTOMERS | _VIEW_PRODUCTS | _VIEW_BATCHES,
+    SALES_STAFF: _EDIT_CUSTOMERS | _VIEW_PRODUCTS | _VIEW_BATCHES,
+    ACCOUNTANT: frozenset({"crm.view_customer"}) | _VIEW_PRODUCTS | _VIEW_BATCHES,
     VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"})
-    | _VIEW_PRODUCTS,
+    | _VIEW_PRODUCTS
+    | _VIEW_BATCHES
+    | _VIEW_MOVEMENTS,
 }
