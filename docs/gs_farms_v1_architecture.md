@@ -94,14 +94,14 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 | `UserData` | dataclass | `create_user` (`data`) | `username`, `email`, `first_name`, `last_name`: `str` (names default empty). There is no password: the person chooses it from the invite link |
 | `UserChanges` | TypedDict | `update_user` | `username`, `email`, `first_name`, `last_name`: `str` |
 | `CustomerChanges` | TypedDict | `update_customer` | `name: str`; `phone`, `email`: `str` or `None`; `address`, `notes`: `str` |
-| `ProductChanges` | TypedDict | `update_product` | `name: str`, `is_active: bool` |
+| `ProductChanges` | TypedDict | `update_product` | `name: str`; `sku`: `str` or `None`; `is_active: bool` |
 | `DraftSaleChanges` | TypedDict | `update_draft_sale` | `customer_id: int`, `channel: str`, `discount: Decimal` |
 | `AccountChanges` | TypedDict | `update_financial_account` | `name: str`, `is_active: bool`, `opening_balance: Decimal`, `opening_date: date` |
 | `ReturnLine` | dataclass | `record_return` (`items`) | `sale_item_id: int`, `quantity: int` |
 | `FieldChange` | TypedDict | audit entry of an update (§8.1), one per changed field | `from`, `to`: values that can be saved as JSON |
 
 - **In every `...Changes` shape each key is optional.** A key that is left out means "do not change it". A key sent as `None` means "clear it", and is allowed only where the table says `None`.
-- **A shape is a label, not a check.** Python does not enforce it while the app runs. So each update service refuses, with `ValidationFailed` naming the field, any key that is not in its shape (for example `sku` on a product, or `type` on an account), and then checks the values (§2.4).
+- **A shape is a label, not a check.** Python does not enforce it while the app runs. So each update service refuses, with `ValidationFailed` naming the field, any key that is not in its shape (for example `type` on an account, or `status` on a draft sale), and then checks the values (§2.4).
 - **No pydantic.** DRF serializers check the shape of API input, Django forms do it for the demo screens, and the services check the business rules. A fourth checking layer would only repeat them. This can be revisited only if DRF is ever dropped.
 
 #### 1.3.4 Permission to look at data *(needed from day one)*
@@ -254,7 +254,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
-  - Unique (ignoring case): `sku`, batch `code`, financial account name, customer email and phone (when given), `sale_number`.
+  - Unique (ignoring case): `sku` (when given), batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **One database engine.** PostgreSQL is used everywhere, including development and tests. SQLite silently ignores row locks (`select_for_update`, principle 7), stores decimals as floating-point numbers, and treats some database rules differently, so passing tests on it would prove nothing about the locking and money rules.
 - **A direct write that skips a service is a defect**, found by code review and by the integrity check, never something to work around.
 
@@ -450,7 +450,7 @@ Why here: services read across apps internally (for example `crm` reads sales to
 | Admin | Everything |
 | Farm Manager, Farm Staff | Products, batches, stock movements, mortality, quarantine |
 | Sales Manager, Sales Staff | Customers, sales, returns, adjustments, opening balances, payments and refunds, products, batches (to see available stock) |
-| Accountant | Finance (accounts, transactions, payments and refunds, expenses, transfers), sales, returns, adjustments, opening balances, customers, batches |
+| Accountant | Finance (accounts, transactions, payments and refunds, expenses, transfers), sales, returns, adjustments, opening balances, customers, products, batches |
 | Viewer | Everything, including the audit log |
 
 The audit log is viewable by Admin and Viewer only.
@@ -528,11 +528,13 @@ This is the largest app — it owns the physical/production side of the business
 | Field | Type | Notes |
 |---|---|---|
 | name | CharField | required, not blank, 120 characters at most |
-| sku | CharField | unique (ignoring case), saved in capitals, 40 characters at most. Never changes after creation |
+| sku | CharField | optional. Trimmed and saved in capitals; letters, digits, hyphen and underscore only; 40 characters at most. Unique (ignoring case) when given. Can be set, changed or cleared at any time, and every change is audited |
 | is_active | BooleanField | default true |
 | created_at | DateTimeField | auto |
 
 Hard deletion is blocked if referenced by any historical record (`on_delete=PROTECT`) — deactivate via `is_active` instead.
+
+A missing `sku` is stored as `NULL`, never as empty text, so any number of products can have none. Nothing in the system points at a product by its `sku`: sales and batches use the product's id, so changing a `sku` cannot break a record. It can still matter outside the system (printed labels, spreadsheets, and later a storefront or chat bots), so it should be locked, or changed only with care, when those arrive (§9.4).
 
 A `Product` is something the farm sells. Feed and medicine are not products; they get their own records when they are added (§9.4).
 
@@ -690,14 +692,15 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
   4. Logs to `audit` (action `VOID`).
 - **Effect:** `live_quantity` and `available_quantity` go back up by `qty`, and `mortality_rate` ignores the record.
 
-**`create_product(name, sku, user)`**
+**`create_product(name, user, sku=None)`**
 - **Permission:** `farm.add_product`
-- Creates a `Product` with `is_active=True`. `name` is given; `sku` must be unique (ignoring case).
+- Creates a `Product` with `is_active=True`. `name` is given. `sku` is optional: when given it follows the rules of §5.1 and is not used by another product (ignoring case). A duplicate is refused with a message that names the existing product.
 - Atomic + audited.
 
 **`update_product(product_id, changes, user)`**
 - **Permission:** `farm.change_product`
-- `changes` is a `ProductChanges` (§1.3.3). Updates `name` and `is_active` (to deactivate or reactivate). `sku` never changes. `changes` is used to build the audit diff.
+- `changes` is a `ProductChanges` (§1.3.3). Updates `name`, `sku` and `is_active` (to deactivate or reactivate). A `sku` follows the same rules as in `create_product`, and one sent as `None` or blank is cleared. `changes` is used to build the audit diff, computed with `audit.services.field_changes`.
+- **Preconditions:** the product exists; `changes` changes at least one value (an update that changes nothing is refused). Locks the product row first, so the recorded old values are the ones replaced.
 - A deactivated product cannot be added to a sale or used for a new batch. Existing batches and sales are not affected.
 - Atomic + audited.
 
