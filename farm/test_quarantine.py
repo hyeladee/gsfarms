@@ -39,9 +39,9 @@ class QuarantineTestCase(FarmTestCase):
     def release(self, start, qty=5, **kwargs):
         return services.release_quarantine(start.pk, qty, self.manager, **kwargs)
 
-    def die(self, qty=2, **kwargs):
+    def die(self, qty=2, date=None, **kwargs):
         return services.record_mortality(
-            kwargs.pop("batch_id", self.batch.pk), qty, None, self.manager, **kwargs
+            kwargs.pop("batch_id", self.batch.pk), qty, date, self.manager, **kwargs
         )
 
     def figures(self):
@@ -401,6 +401,28 @@ class MortalityFromQuarantineTests(QuarantineTestCase):
             ValidationFailed, "not_a_quarantine_start", self.die, 1, from_quarantine_id=release.pk
         )
         self.assert_refused(NotFound, "not_found", self.die, 1, from_quarantine_id=999999)
+
+    def test_a_death_cannot_be_dated_before_its_quarantine_began(self):
+        began = self.today - timedelta(days=2)
+        start = self.start(20, date=began)
+        error = self.assert_refused(
+            ValidationFailed,
+            "date_too_early",
+            self.die,
+            4,
+            from_quarantine_id=start.pk,
+            date=began - timedelta(days=1),
+        )
+        self.assertEqual(error.field, "date")
+        # The same day is allowed, and so is a later one.
+        record = services.record_mortality(
+            self.batch.pk, 4, began, self.manager, from_quarantine_id=start.pk
+        )
+        self.assertEqual(record.date, began)
+        # A normal mortality is not affected by the quarantine.
+        services.record_mortality(
+            self.batch.pk, 1, began - timedelta(days=1), self.manager
+        )
 
     def test_a_failure_rolls_everything_back(self):
         start = self.start(20)

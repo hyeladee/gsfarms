@@ -363,7 +363,6 @@ def record_mortality(
 
     def work() -> MortalityRecord:
         batch = acquire_batch_lock(batch_id)
-        day = clean_farm_date(date, not_before=batch.start_date)
         start = None
         if from_quarantine_id is not None:
             start = _get_start(from_quarantine_id, "from_quarantine_id")
@@ -373,6 +372,12 @@ def record_mortality(
                     "That quarantine belongs to another batch.",
                     "from_quarantine_id",
                 )
+        # Birds cannot die in quarantine before the quarantine began. The
+        # START date is never before the batch start date.
+        day = clean_farm_date(
+            date, not_before=batch.start_date if start is None else start.date
+        )
+        if start is not None:
             if quantity > quarantine_remaining(start.pk):
                 raise Conflict(
                     "insufficient_quarantine",
