@@ -8,8 +8,8 @@ from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 
-from common.models import CreatedAtModel, LedgerModel, RequestKeyModel
-from common.validators import CODE_MAX_LENGTH, MAX_QTY, NAME_MAX_LENGTH
+from common.models import CreatedAtModel, LedgerModel, RequestKeyModel, VoidMarkerModel
+from common.validators import CODE_MAX_LENGTH, MAX_QTY, NAME_MAX_LENGTH, REASON_MAX_LENGTH
 
 # Which way each kind of movement moves stock (§5.1). ADJUSTMENT can be either.
 POSITIVE_TYPES = ["INITIAL", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
@@ -102,6 +102,7 @@ class BirdMovement(RequestKeyModel, LedgerModel):
     )
 
     class Meta:
+        permissions = [("adjust_stock", "Can make manual stock corrections")]
         constraints = [
             models.CheckConstraint(
                 condition=~models.Q(quantity=0),
@@ -140,3 +141,40 @@ class BirdMovement(RequestKeyModel, LedgerModel):
 
     def __str__(self):
         return f"{self.type} {self.quantity} (batch {self.batch_id})"
+
+
+class MortalityRecord(RequestKeyModel, VoidMarkerModel):
+    """Birds that died. Written by record_mortality(), voided by void_mortality()."""
+
+    class CauseCategory(models.TextChoices):
+        DISEASE = "DISEASE", "Disease"
+        HEAT = "HEAT", "Heat"
+        INJURY = "INJURY", "Injury"
+        UNKNOWN = "UNKNOWN", "Unknown"
+        OTHER = "OTHER", "Other"
+
+    batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="mortalities")
+    quantity = models.PositiveIntegerField()
+    date = models.DateField()
+    cause = models.TextField(null=True, blank=True, max_length=REASON_MAX_LENGTH)
+    cause_category = models.CharField(
+        max_length=7, choices=CauseCategory.choices, default=CauseCategory.UNKNOWN
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_mortality", "Can record bird deaths"),
+            ("void_mortality", "Can void a mortality recorded by mistake"),
+        ]
+        constraints = VoidMarkerModel.Meta.constraints + [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1, quantity__lte=MAX_QTY),
+                name="farm_mortalityrecord_quantity_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.quantity} died (batch {self.batch_id}, {self.date})"

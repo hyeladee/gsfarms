@@ -6,17 +6,19 @@ from functools import partial
 
 from django.db import IntegrityError, transaction
 
-from audit.services import CREATE, UPDATE, field_changes, log_event
-from common.dates import today
+from audit.services import CREATE, UPDATE, VOID, field_changes, log_event
+from common.dates import clean_farm_date, today
 from common.errors import Conflict, NotFound, ValidationFailed
-from common.request_keys import clean_request_key
+from common.request_keys import clean_request_key, run_once
 from common.transactions import require_transaction
 from common.validators import (
     CODE_MAX_LENGTH,
     NAME_MAX_LENGTH,
     NOTES_MAX_LENGTH,
+    REASON_MAX_LENGTH,
     clean_choice,
     clean_quantity,
+    clean_reason,
     clean_signed_quantity,
     clean_text,
 )
@@ -26,6 +28,7 @@ from farm.models import (
     POSITIVE_TYPES,
     Batch,
     BirdMovement,
+    MortalityRecord,
     Product,
 )
 from farm.selectors import available_quantity, quarantined_quantity
@@ -329,6 +332,137 @@ def post_bird_movement(
         },
     )
     return movement
+
+
+def record_mortality(
+    batch_id: int,
+    qty: int,
+    date: datetime.date | None,
+    user,
+    cause: str | None = None,
+    cause_category: str = "UNKNOWN",
+    request_key=None,
+) -> MortalityRecord:
+    """
+    Record birds that died, from the available stock (§5.3). Build step 9 adds
+    the option to record deaths from a quarantine incident.
+    """
+    authorize(user, "farm.record_mortality")
+    quantity = clean_quantity(qty, "qty")
+    category = clean_choice(
+        cause_category, MortalityRecord.CauseCategory.values, "cause_category"
+    )
+    text = clean_text(cause, "cause", max_length=REASON_MAX_LENGTH) or None
+
+    def work() -> MortalityRecord:
+        batch = acquire_batch_lock(batch_id)
+        day = clean_farm_date(date, not_before=batch.start_date)
+        if quantity > available_quantity(batch.pk):
+            raise Conflict(
+                "insufficient_stock", "There are not enough birds available."
+            )
+        record = MortalityRecord.objects.create(
+            batch=batch,
+            quantity=quantity,
+            date=day,
+            cause=text,
+            cause_category=category,
+            created_by=user,
+            request_key=clean_request_key(request_key),
+        )
+        post_bird_movement(
+            batch.pk,
+            -quantity,
+            BirdMovement.Type.MORTALITY,
+            record.pk,
+            day,
+            user,
+        )
+        log_event(
+            user,
+            CREATE,
+            record,
+            {
+                "batch_id": batch.pk,
+                "quantity": quantity,
+                "date": day.isoformat(),
+                "cause": text,
+                "cause_category": category,
+            },
+        )
+        return record
+
+    return run_once(MortalityRecord, request_key, work)
+
+
+def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
+    """
+    Void a mortality recorded by mistake and put its birds back (§5.3).
+    Build step 9 adds the refusal for a mortality recorded from quarantine.
+    """
+    authorize(user, "farm.void_mortality")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        found = MortalityRecord.objects.filter(pk=mortality_id).first()
+        if found is None:
+            raise NotFound("MortalityRecord", mortality_id)
+        # The batch lock first, as everywhere (§2.1, principle 7). Then read
+        # the record again, because it may have been voided while we waited.
+        acquire_batch_lock(found.batch_id)
+        record = MortalityRecord.objects.select_for_update().get(pk=mortality_id)
+        if record.status != MortalityRecord.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        post_bird_movement(
+            record.batch_id,
+            record.quantity,
+            BirdMovement.Type.MORTALITY_REVERSAL,
+            record.pk,
+            today(),
+            user,
+        )
+        record.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            record,
+            {"status": {"from": "POSTED", "to": "VOIDED"}, "void_reason": why},
+        )
+    return record
+
+
+def adjust_stock(
+    batch_id: int,
+    signed_qty: int,
+    reason: str,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> BirdMovement:
+    """A manual stock correction, such as a recount (§5.3)."""
+    authorize(user, "farm.adjust_stock")
+    quantity = clean_signed_quantity(signed_qty, "signed_qty")
+    why = clean_reason(reason, "reason")
+    key = clean_request_key(request_key)
+
+    def work() -> BirdMovement:
+        batch = acquire_batch_lock(batch_id)
+        day = clean_farm_date(date, not_before=batch.start_date)
+        if quantity < 0 and available_quantity(batch.pk) + quantity < 0:
+            raise Conflict(
+                "insufficient_stock", "There are not enough birds available."
+            )
+        return post_bird_movement(
+            batch.pk,
+            quantity,
+            BirdMovement.Type.ADJUSTMENT,
+            None,
+            day,
+            user,
+            notes=why,
+            request_key=key,
+        )
+
+    return run_once(BirdMovement, key, work)
 
 
 def _clean_reference(kind: str, reference_id: int | None) -> int | None:

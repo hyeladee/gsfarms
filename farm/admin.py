@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from common.admin import ReadOnlyAdmin
-from farm.models import Batch, BirdMovement, Product
+from farm.models import Batch, BirdMovement, MortalityRecord, Product
 
 
 @admin.register(Product)
@@ -23,4 +23,11 @@ class BatchAdmin(ReadOnlyAdmin):
 class BirdMovementAdmin(ReadOnlyAdmin):
     list_display = ("created_at", "batch", "type", "quantity", "date", "created_by")
     list_filter = ("type",)
+    list_select_related = ("batch", "created_by")
+
+
+@admin.register(MortalityRecord)
+class MortalityRecordAdmin(ReadOnlyAdmin):
+    list_display = ("date", "batch", "quantity", "cause_category", "status", "created_by")
+    list_filter = ("status", "cause_category")
     list_select_related = ("batch", "created_by")
