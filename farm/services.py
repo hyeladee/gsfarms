@@ -30,8 +30,13 @@ from farm.models import (
     BirdMovement,
     MortalityRecord,
     Product,
+    QuarantineEvent,
 )
-from farm.selectors import available_quantity, quarantined_quantity
+from farm.selectors import (
+    available_quantity,
+    quarantine_remaining,
+    quarantined_quantity,
+)
 from farm.shapes import ProductChanges
 from users.services import authorize
 
@@ -341,11 +346,13 @@ def record_mortality(
     user,
     cause: str | None = None,
     cause_category: str = "UNKNOWN",
+    from_quarantine_id: int | None = None,
     request_key=None,
 ) -> MortalityRecord:
     """
-    Record birds that died, from the available stock (§5.3). Build step 9 adds
-    the option to record deaths from a quarantine incident.
+    Record birds that died (§5.3). Normally they come out of the available
+    stock. If they were in quarantine, from_quarantine_id is the START of the
+    incident they were in, and they come out of that incident instead.
     """
     authorize(user, "farm.record_mortality")
     quantity = clean_quantity(qty, "qty")
@@ -357,7 +364,21 @@ def record_mortality(
     def work() -> MortalityRecord:
         batch = acquire_batch_lock(batch_id)
         day = clean_farm_date(date, not_before=batch.start_date)
-        if quantity > available_quantity(batch.pk):
+        start = None
+        if from_quarantine_id is not None:
+            start = _get_start(from_quarantine_id, "from_quarantine_id")
+            if start.batch_id != batch.pk:
+                raise ValidationFailed(
+                    "invalid_quarantine",
+                    "That quarantine belongs to another batch.",
+                    "from_quarantine_id",
+                )
+            if quantity > quarantine_remaining(start.pk):
+                raise Conflict(
+                    "insufficient_quarantine",
+                    "There are not that many birds left in that quarantine.",
+                )
+        elif quantity > available_quantity(batch.pk):
             raise Conflict(
                 "insufficient_stock", "There are not enough birds available."
             )
@@ -370,6 +391,18 @@ def record_mortality(
             created_by=user,
             request_key=clean_request_key(request_key),
         )
+        if start is not None:
+            # First, so that available stock never passes through a negative
+            # figure (§5.3).
+            _write_quarantine_event(
+                user,
+                batch.pk,
+                QuarantineEvent.Type.DIED,
+                quantity,
+                day,
+                origin=start,
+                reference_id=record.pk,
+            )
         post_bird_movement(
             batch.pk,
             -quantity,
@@ -378,18 +411,16 @@ def record_mortality(
             day,
             user,
         )
-        log_event(
-            user,
-            CREATE,
-            record,
-            {
-                "batch_id": batch.pk,
-                "quantity": quantity,
-                "date": day.isoformat(),
-                "cause": text,
-                "cause_category": category,
-            },
-        )
+        details = {
+            "batch_id": batch.pk,
+            "quantity": quantity,
+            "date": day.isoformat(),
+            "cause": text,
+            "cause_category": category,
+        }
+        if start is not None:
+            details["from_quarantine_id"] = start.pk
+        log_event(user, CREATE, record, details)
         return record
 
     return run_once(MortalityRecord, request_key, work)
@@ -397,8 +428,8 @@ def record_mortality(
 
 def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
     """
-    Void a mortality recorded by mistake and put its birds back (§5.3).
-    Build step 9 adds the refusal for a mortality recorded from quarantine.
+    Void a mortality recorded by mistake and put its birds back (§5.3). A
+    mortality recorded from quarantine cannot be voided in V1: use adjust_stock.
     """
     authorize(user, "farm.void_mortality")
     why = clean_reason(reason, "reason")
@@ -412,6 +443,14 @@ def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
         record = MortalityRecord.objects.select_for_update().get(pk=mortality_id)
         if record.status != MortalityRecord.Status.POSTED:
             raise Conflict("already_voided", "This record is already voided.")
+        if QuarantineEvent.objects.filter(
+            type=QuarantineEvent.Type.DIED, reference_id=record.pk
+        ).exists():
+            raise Conflict(
+                "mortality_from_quarantine",
+                "A mortality recorded from quarantine cannot be voided. "
+                "Correct it with a stock adjustment and a note.",
+            )
         post_bird_movement(
             record.batch_id,
             record.quantity,
@@ -465,19 +504,189 @@ def adjust_stock(
     return run_once(BirdMovement, key, work)
 
 
+def quarantine_stock(
+    batch_id: int,
+    qty: int,
+    reason: str,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> QuarantineEvent:
+    """Start a quarantine by hand (§5.3). The permission is checked here."""
+    authorize(user, "farm.quarantine_stock")
+    return run_once(
+        QuarantineEvent,
+        request_key,
+        lambda: start_quarantine(
+            batch_id, qty, reason, None, date, user, request_key=request_key
+        ),
+    )
+
+
+def start_quarantine(
+    batch_id: int,
+    qty: int,
+    reason: str,
+    reference_id: int | None,
+    date: datetime.date | None,
+    user,
+    request_key=None,
+) -> QuarantineEvent:
+    """
+    Write a START event (§5.3). Internal: no permission check, and it refuses
+    to run outside a transaction. No bird moves, so live stock is unchanged.
+    reference_id is the SaleReturnItem for returned birds, else None.
+    """
+    require_transaction()
+    quantity = clean_quantity(qty, "qty")
+    why = clean_reason(reason, "reason")
+    reference = (
+        None
+        if reference_id is None
+        else _clean_reference(QuarantineEvent.Type.START, reference_id)
+    )
+    key = clean_request_key(request_key)
+    batch = acquire_batch_lock(batch_id)
+    day = clean_farm_date(date, not_before=batch.start_date)
+    if quantity > available_quantity(batch.pk):
+        raise Conflict("insufficient_stock", "There are not enough birds available.")
+    return _write_quarantine_event(
+        user,
+        batch.pk,
+        QuarantineEvent.Type.START,
+        quantity,
+        day,
+        reason=why,
+        reference_id=reference,
+        request_key=key,
+    )
+
+
+def void_quarantine(start_event_id: int, reference_id: int, user) -> QuarantineEvent:
+    """
+    Cancel a whole untouched incident (§5.3). Internal: called only by
+    sales.void_return, which posts the matching RETURN_REVERSAL itself.
+    """
+    require_transaction()
+    reference = _clean_reference(QuarantineEvent.Type.VOID, reference_id)
+    start = _get_start(start_event_id, "start_event_id")
+    acquire_batch_lock(start.batch_id)
+    if quarantine_remaining(start.pk) != start.quantity:
+        raise Conflict(
+            "quarantine_touched",
+            "Some of these birds have already left quarantine.",
+        )
+    return _write_quarantine_event(
+        user,
+        start.batch_id,
+        QuarantineEvent.Type.VOID,
+        start.quantity,
+        today(),
+        origin=start,
+        reference_id=reference,
+    )
+
+
+def release_quarantine(
+    start_event_id: int,
+    qty: int,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> QuarantineEvent:
+    """Release birds from one incident back to sellable stock (§5.3)."""
+    authorize(user, "farm.release_quarantine")
+    quantity = clean_quantity(qty, "qty")
+    key = clean_request_key(request_key)
+
+    def work() -> QuarantineEvent:
+        start = _get_start(start_event_id, "start_event_id")
+        acquire_batch_lock(start.batch_id)
+        day = clean_farm_date(date, not_before=start.date)
+        if quantity > quarantine_remaining(start.pk):
+            raise Conflict(
+                "insufficient_quarantine",
+                "There are not that many birds left in that quarantine.",
+            )
+        return _write_quarantine_event(
+            user,
+            start.batch_id,
+            QuarantineEvent.Type.RELEASE,
+            quantity,
+            day,
+            origin=start,
+            request_key=key,
+        )
+
+    return run_once(QuarantineEvent, key, work)
+
+
+def _get_start(event_id: int, field: str) -> QuarantineEvent:
+    """The START event with this id. The events never change, so no lock."""
+    event = QuarantineEvent.objects.filter(pk=event_id).first()
+    if event is None:
+        raise NotFound("QuarantineEvent", event_id)
+    if event.type != QuarantineEvent.Type.START:
+        raise ValidationFailed(
+            "not_a_quarantine_start", "That is not the start of a quarantine.", field
+        )
+    return event
+
+
+def _write_quarantine_event(
+    user,
+    batch_id: int,
+    kind: str,
+    quantity: int,
+    day: datetime.date,
+    *,
+    origin: QuarantineEvent | None = None,
+    reason: str = "",
+    reference_id: int | None = None,
+    request_key=None,
+) -> QuarantineEvent:
+    """The one place a quarantine event is written, so each one is audited."""
+    event = QuarantineEvent.objects.create(
+        batch_id=batch_id,
+        type=kind,
+        quantity=quantity,
+        origin=origin,
+        date=day,
+        reason=reason,
+        reference_id=reference_id,
+        created_by=user,
+        request_key=request_key,
+    )
+    log_event(
+        user,
+        CREATE,
+        event,
+        {
+            "batch_id": batch_id,
+            "type": kind,
+            "quantity": quantity,
+            "origin_id": None if origin is None else origin.pk,
+            "date": day.isoformat(),
+            "reason": reason,
+            "reference_id": reference_id,
+        },
+    )
+    return event
+
+
 def _clean_reference(kind: str, reference_id: int | None) -> int | None:
     if kind in NO_REFERENCE_TYPES:
         if reference_id is not None:
             raise ValidationFailed(
                 "reference_not_allowed",
-                f"A {kind} movement has no reference.",
+                f"A {kind} entry has no reference.",
                 "reference_id",
             )
         return None
     if reference_id is None:
         raise ValidationFailed(
             "reference_required",
-            f"A {kind} movement needs the record that caused it.",
+            f"A {kind} entry needs the record that caused it.",
             "reference_id",
         )
     if (
