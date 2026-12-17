@@ -209,7 +209,7 @@ A service checks even when a form or serializer already did, because not every c
 | Date | Default | Rule |
 |---|---|---|
 | Batch `start_date` | — (required) | Not after today. A future date is allowed only for a `PLANNED` batch |
-| Mortality `date` | today | Not after today; not more than `FARM_BACKDATE_DAYS` ago; not before the batch `start_date` |
+| Mortality `date` | today | Not after today; not more than `FARM_BACKDATE_DAYS` ago; not before the batch `start_date`; for a mortality from quarantine, not before the `date` of that `START` |
 | Quarantine start `date` | today | Same rule as mortality |
 | Quarantine release `date` | today | Same rule as mortality; not before the date of the incident it releases |
 | Return `date` | today | Same rule as mortality; not before the sale `date` |
@@ -678,7 +678,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 - **Permission:** `farm.record_mortality`
 - **(Atomic & Locked)** Acquires the batch lock, checks `1 <= qty <= MAX_QTY`, that `cause_category` is one of the listed values, and that `date` follows §2.4.2, then one of two cases:
   - **Normal (birds that were not in quarantine):** validates `qty <= available_quantity`. Birds in quarantine are not counted here. If the dead birds were in quarantine, use the option below, so that quarantine and stock stay correct.
-  - **From quarantine (`from_quarantine_id` is the `START` event):** validates that the event is a `START` **on this same batch** (a quarantine incident of another batch is refused), and that `qty <= quarantine_remaining(start_event)`.
+  - **From quarantine (`from_quarantine_id` is the `START` event):** validates that the event is a `START` **on this same batch** (a quarantine incident of another batch is refused), that `date` is not before the `date` of the `START` (birds cannot die in quarantine before it began), and that `qty <= quarantine_remaining(start_event)`.
 - In both cases: creates the `MortalityRecord` → if from quarantine, writes the `DIED` event first (`origin` = the `START`, `reference_id` = the mortality record, `date` = the mortality date) → calls `post_bird_movement(type=MORTALITY, quantity=-qty, reference_id=mortality_record.id, date=date)` → logs to `audit`. Everything is one transaction. The `DIED` event goes first so that stock never passes through a negative figure.
 - Effect on stock: a normal mortality lowers `live_quantity` and `available_quantity`. A mortality from quarantine lowers `live_quantity` and `quarantined_quantity` by the same amount, so `available_quantity` does not change.
 - The limit is the available stock (or the chosen quarantine incident), not the live stock. This stops dead birds being counted twice.
