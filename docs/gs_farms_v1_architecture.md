@@ -249,7 +249,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
 - **Database rules (second line of defence)**, in addition to the field rules above:
   - `BirdMovement`: `quantity` is not zero; the sign matches the type (`INITIAL`, `RETURN`, `SALE_REVERSAL`, `MORTALITY_REVERSAL` positive; `SALE`, `RETURN_REVERSAL`, `MORTALITY` negative; `ADJUSTMENT` either); `reference_id` is empty exactly for `INITIAL` and `ADJUSTMENT`; one movement per (`type`, `reference_id`) for every type except those two, so nothing can be posted twice; one `INITIAL` per batch.
-  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; at most one `VOID` per `START`.
+  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` per mortality record.
   - `FinancialTransaction`: `amount > 0`; `reverses` is set exactly for `REVERSAL`, and is unique.
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
@@ -593,7 +593,7 @@ What `date` holds for each type: `INITIAL` the batch `start_date`; `SALE` the sa
 | origin | ForeignKey → `QuarantineEvent` (itself) | empty for `START`. Required for `RELEASE`, `DIED` and `VOID`, and must point to a `START` event of the same batch |
 | date | DateField | required. Follows the farm-event date rule (§2.4.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `VOID` uses today |
 | reason | TextField | filled on `START`, e.g. "Returned: sale S-0042" |
-| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord` |
+| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord`. Required on `DIED` and `VOID`, empty on `RELEASE` |
 | request_key | UUIDField | nullable, unique. Used only by a manual `START` and by `RELEASE` (§2.4.6) |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
@@ -655,10 +655,11 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 - **Permission:** `farm.quarantine_stock`
 - Checks the permission, then calls `start_quarantine` (below). This is the entry point for a manual quarantine from a screen. `date` defaults to today.
 
-**`start_quarantine(batch_id, qty, reason, reference_id, date, user)`**
+**`start_quarantine(batch_id, qty, reason, reference_id, date, user, request_key=None)`**
 - **Permission:** none. Internal. Called by `quarantine_stock` (after its permission check) and by `sales.record_return`.
 - **(Atomic & Locked)** Acquires the batch lock → validates `1 <= qty <= MAX_QTY`, `qty <= available_quantity`, `reason` is given, and `date` follows §2.4.2 → writes a `START` event → logs to `audit`.
 - `reference_id` is empty for a manual quarantine, and the `SaleReturnItem` for returned birds.
+- `request_key` is passed only by `quarantine_stock`, which stores it on the `START` (§2.4.6). `sales.record_return` leaves it empty.
 - Does **not** create a `BirdMovement` — the birds are still physically alive, just temporarily unavailable for sale. This is what keeps `live_quantity` and `available_quantity` as two genuinely distinct figures.
 - It exists so that a service can start a quarantine without calling another service's public entry point, and without the caller needing the `farm.quarantine_stock` permission.
 

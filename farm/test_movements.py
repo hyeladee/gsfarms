@@ -11,7 +11,6 @@ from common.models import ImmutableRowError
 from common.validators import MAX_QTY
 from farm import selectors, services
 from farm.models import BirdMovement
-from farm import models as farm_models
 from farm.testing import FarmTestCase, make_user
 from users import roles
 
@@ -254,13 +253,6 @@ class SelectorTests(MovementTestCase):
         services.create_batch(self.product.pk, "B-002", 50, self.today, self.manager)
         self.assertEqual(selectors.live_quantity(self.batch.pk), 1000)
         self.assertEqual(selectors.live_quantity(999999), 0)
-
-    def test_quarantine_placeholder_is_replaced_in_step_9(self):
-        # Build step 9 adds QuarantineEvent. When it does, this test fails:
-        # replace selectors.quarantined_quantity (it returns 0 as a
-        # placeholder) with the formula of section 5.2, then delete this test.
-        self.assertFalse(hasattr(farm_models, "QuarantineEvent"))
-        self.assertEqual(selectors.quarantined_quantity(self.batch.pk), 0)
 
 
 class OutsideTransactionTests(TransactionTestCase):

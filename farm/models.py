@@ -178,3 +178,83 @@ class MortalityRecord(RequestKeyModel, VoidMarkerModel):
 
     def __str__(self):
         return f"{self.quantity} died (batch {self.batch_id}, {self.date})"
+
+
+class QuarantineEvent(RequestKeyModel, LedgerModel):
+    """
+    The quarantine ledger. Each START is one incident. Birds leave it by a
+    RELEASE, a DIED or a VOID event that points back at the START (§5.1).
+    Rows are written only by farm.services.
+    """
+
+    class Type(models.TextChoices):
+        START = "START", "Start"
+        RELEASE = "RELEASE", "Release"
+        DIED = "DIED", "Died"
+        VOID = "VOID", "Void"
+
+    batch = models.ForeignKey(
+        Batch, on_delete=models.PROTECT, related_name="quarantine_events"
+    )
+    type = models.CharField(max_length=7, choices=Type.choices)
+    quantity = models.PositiveIntegerField()
+    # Empty for START. For every other type, the START it belongs to.
+    origin = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="outcomes",
+    )
+    date = models.DateField()
+    reason = models.TextField(blank=True)
+    # START from a return and its VOID: the SaleReturnItem. DIED: the MortalityRecord.
+    reference_id = models.PositiveIntegerField(null=True, blank=True)
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        permissions = [
+            ("quarantine_stock", "Can start a quarantine"),
+            ("release_quarantine", "Can release birds from quarantine"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1, quantity__lte=MAX_QTY),
+                name="farm_quarantineevent_quantity_range",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(type="START", origin__isnull=True)
+                    | (~models.Q(type="START") & models.Q(origin__isnull=False))
+                ),
+                name="farm_quarantineevent_origin_rule",
+            ),
+            # DIED and VOID always say which record they belong to. RELEASE never does.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(type="START")
+                    | (models.Q(type="RELEASE", reference_id__isnull=True))
+                    | (
+                        models.Q(type__in=["DIED", "VOID"])
+                        & models.Q(reference_id__isnull=False)
+                    )
+                ),
+                name="farm_quarantineevent_reference_rule",
+            ),
+            models.UniqueConstraint(
+                fields=["origin"],
+                condition=models.Q(type="VOID"),
+                name="farm_quarantineevent_one_void_per_start",
+            ),
+            models.UniqueConstraint(
+                fields=["reference_id"],
+                condition=models.Q(type="DIED"),
+                name="farm_quarantineevent_one_died_per_mortality",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.type} {self.quantity} (batch {self.batch_id})"
