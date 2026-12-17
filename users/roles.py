@@ -26,20 +26,34 @@ _EDIT_PRODUCTS = frozenset({"farm.add_product", "farm.change_product"}) | _VIEW_
 _VIEW_BATCHES = frozenset({"farm.view_batch"})
 _EDIT_BATCHES = frozenset({"farm.add_batch", "farm.change_batch"}) | _VIEW_BATCHES
 _VIEW_MOVEMENTS = frozenset({"farm.view_birdmovement"})
+_VIEW_MORTALITY = frozenset({"farm.view_mortalityrecord"})
+_RECORD_MORTALITY = frozenset({"farm.record_mortality"}) | _VIEW_MORTALITY
+_MANAGE_MORTALITY = frozenset({"farm.void_mortality"}) | _RECORD_MORTALITY
+_ADJUST_STOCK = frozenset({"farm.adjust_stock"})
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMIN: frozenset({"users.manage_users", "users.view_user", "audit.view_auditlog"})
     | _EDIT_CUSTOMERS
     | _EDIT_PRODUCTS
     | _EDIT_BATCHES
-    | _VIEW_MOVEMENTS,
-    FARM_MANAGER: _EDIT_PRODUCTS | _EDIT_BATCHES | _VIEW_MOVEMENTS,
-    FARM_STAFF: _VIEW_PRODUCTS | _VIEW_BATCHES | _VIEW_MOVEMENTS,
+    | _VIEW_MOVEMENTS
+    | _MANAGE_MORTALITY
+    | _ADJUST_STOCK,
+    FARM_MANAGER: _EDIT_PRODUCTS
+    | _EDIT_BATCHES
+    | _VIEW_MOVEMENTS
+    | _MANAGE_MORTALITY
+    | _ADJUST_STOCK,
+    FARM_STAFF: _VIEW_PRODUCTS
+    | _VIEW_BATCHES
+    | _VIEW_MOVEMENTS
+    | _RECORD_MORTALITY,
     SALES_MANAGER: _EDIT_CUSTOMERS | _VIEW_PRODUCTS | _VIEW_BATCHES,
     SALES_STAFF: _EDIT_CUSTOMERS | _VIEW_PRODUCTS | _VIEW_BATCHES,
     ACCOUNTANT: frozenset({"crm.view_customer"}) | _VIEW_PRODUCTS | _VIEW_BATCHES,
     VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"})
     | _VIEW_PRODUCTS
     | _VIEW_BATCHES
-    | _VIEW_MOVEMENTS,
+    | _VIEW_MOVEMENTS
+    | _VIEW_MORTALITY,
 }
