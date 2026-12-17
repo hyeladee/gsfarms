@@ -94,14 +94,14 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 | `UserData` | dataclass | `create_user` (`data`) | `username`, `email`, `first_name`, `last_name`: `str` (names default empty). There is no password: the person chooses it from the invite link |
 | `UserChanges` | TypedDict | `update_user` | `username`, `email`, `first_name`, `last_name`: `str` |
 | `CustomerChanges` | TypedDict | `update_customer` | `name: str`; `phone`, `email`: `str` or `None`; `address`, `notes`: `str` |
-| `ProductChanges` | TypedDict | `update_product` | `name: str`, `is_active: bool` |
+| `ProductChanges` | TypedDict | `update_product` | `name: str`; `sku`: `str` or `None`; `is_active: bool` |
 | `DraftSaleChanges` | TypedDict | `update_draft_sale` | `customer_id: int`, `channel: str`, `discount: Decimal` |
 | `AccountChanges` | TypedDict | `update_financial_account` | `name: str`, `is_active: bool`, `opening_balance: Decimal`, `opening_date: date` |
 | `ReturnLine` | dataclass | `record_return` (`items`) | `sale_item_id: int`, `quantity: int` |
 | `FieldChange` | TypedDict | audit entry of an update (§8.1), one per changed field | `from`, `to`: values that can be saved as JSON |
 
 - **In every `...Changes` shape each key is optional.** A key that is left out means "do not change it". A key sent as `None` means "clear it", and is allowed only where the table says `None`.
-- **A shape is a label, not a check.** Python does not enforce it while the app runs. So each update service refuses, with `ValidationFailed` naming the field, any key that is not in its shape (for example `sku` on a product, or `type` on an account), and then checks the values (§2.4).
+- **A shape is a label, not a check.** Python does not enforce it while the app runs. So each update service refuses, with `ValidationFailed` naming the field, any key that is not in its shape (for example `type` on an account, or `status` on a draft sale), and then checks the values (§2.4).
 - **No pydantic.** DRF serializers check the shape of API input, Django forms do it for the demo screens, and the services check the business rules. A fourth checking layer would only repeat them. This can be revisited only if DRF is ever dropped.
 
 #### 1.3.4 Permission to look at data *(needed from day one)*
@@ -249,12 +249,12 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
 - **Database rules (second line of defence)**, in addition to the field rules above:
   - `BirdMovement`: `quantity` is not zero; the sign matches the type (`INITIAL`, `RETURN`, `SALE_REVERSAL`, `MORTALITY_REVERSAL` positive; `SALE`, `RETURN_REVERSAL`, `MORTALITY` negative; `ADJUSTMENT` either); `reference_id` is empty exactly for `INITIAL` and `ADJUSTMENT`; one movement per (`type`, `reference_id`) for every type except those two, so nothing can be posted twice; one `INITIAL` per batch.
-  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; at most one `VOID` per `START`.
+  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` per mortality record.
   - `FinancialTransaction`: `amount > 0`; `reverses` is set exactly for `REVERSAL`, and is unique.
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
-  - Unique (ignoring case): `sku`, batch `code`, financial account name, customer email and phone (when given), `sale_number`.
+  - Unique (ignoring case): `sku` (when given), batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **One database engine.** PostgreSQL is used everywhere, including development and tests. SQLite silently ignores row locks (`select_for_update`, principle 7), stores decimals as floating-point numbers, and treats some database rules differently, so passing tests on it would prove nothing about the locking and money rules.
 - **A direct write that skips a service is a defect**, found by code review and by the integrity check, never something to work around.
 
@@ -450,7 +450,7 @@ Why here: services read across apps internally (for example `crm` reads sales to
 | Admin | Everything |
 | Farm Manager, Farm Staff | Products, batches, stock movements, mortality, quarantine |
 | Sales Manager, Sales Staff | Customers, sales, returns, adjustments, opening balances, payments and refunds, products, batches (to see available stock) |
-| Accountant | Finance (accounts, transactions, payments and refunds, expenses, transfers), sales, returns, adjustments, opening balances, customers, batches |
+| Accountant | Finance (accounts, transactions, payments and refunds, expenses, transfers), sales, returns, adjustments, opening balances, customers, products, batches |
 | Viewer | Everything, including the audit log |
 
 The audit log is viewable by Admin and Viewer only.
@@ -528,11 +528,13 @@ This is the largest app — it owns the physical/production side of the business
 | Field | Type | Notes |
 |---|---|---|
 | name | CharField | required, not blank, 120 characters at most |
-| sku | CharField | unique (ignoring case), saved in capitals, 40 characters at most. Never changes after creation |
+| sku | CharField | optional. Trimmed and saved in capitals; letters, digits, hyphen and underscore only; 40 characters at most. Unique (ignoring case) when given. Can be set, changed or cleared at any time, and every change is audited |
 | is_active | BooleanField | default true |
 | created_at | DateTimeField | auto |
 
 Hard deletion is blocked if referenced by any historical record (`on_delete=PROTECT`) — deactivate via `is_active` instead.
+
+A missing `sku` is stored as `NULL`, never as empty text, so any number of products can have none. Nothing in the system points at a product by its `sku`: sales and batches use the product's id, so changing a `sku` cannot break a record. It can still matter outside the system (printed labels, spreadsheets, and later a storefront or chat bots), so it should be locked, or changed only with care, when those arrive (§9.4).
 
 A `Product` is something the farm sells. Feed and medicine are not products; they get their own records when they are added (§9.4).
 
@@ -540,7 +542,7 @@ A `Product` is something the farm sells. Feed and medicine are not products; the
 
 | Field | Type | Notes |
 |---|---|---|
-| code | CharField | unique (ignoring case), saved in capitals, 40 characters at most |
+| code | CharField | required. Letters, digits, hyphen and underscore only (same rule as `sku`); saved in capitals; 40 characters at most; unique (ignoring case) |
 | product | ForeignKey → `Product` | required, `PROTECT` |
 | start_date | DateField | required. Not after today, unless the batch is `PLANNED` (§2.4.2) |
 | initial_quantity | PositiveIntegerField | `1` to `1,000,000` |
@@ -591,7 +593,7 @@ What `date` holds for each type: `INITIAL` the batch `start_date`; `SALE` the sa
 | origin | ForeignKey → `QuarantineEvent` (itself) | empty for `START`. Required for `RELEASE`, `DIED` and `VOID`, and must point to a `START` event of the same batch |
 | date | DateField | required. Follows the farm-event date rule (§2.4.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `VOID` uses today |
 | reason | TextField | filled on `START`, e.g. "Returned: sale S-0042" |
-| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord` |
+| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord`. Required on `DIED` and `VOID`, empty on `RELEASE` |
 | request_key | UUIDField | nullable, unique. Used only by a manual `START` and by `RELEASE` (§2.4.6) |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
@@ -628,12 +630,13 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 ### 5.3 Services (`farm/services.py`)
 
-**`post_bird_movement(batch_id, signed_qty, move_type, reference_id, date, user, notes=None)`**
+**`post_bird_movement(batch_id, signed_qty, move_type, reference_id, date, user, notes=None, request_key=None)`**
 - **Permission:** none. Internal, callable only from other services (`farm`, `sales`), never from views.
 - The **sole secure gateway** for mutating flock size. No app — including `sales` — ever calls `BirdMovement.objects.create()` directly; this function is the only permitted write path, and that restriction is enforced by code convention/review, not just documentation.
 - `date` is the business date of the event, given by the calling service (the table in §5.1 says which).
+- `request_key` is passed only by `adjust_stock`, which stores it on the movement (§5.1, `request_key`). Every other caller leaves it empty.
 - **Checks before writing:** it is running inside a transaction; the batch exists; `signed_qty` is not zero and within `MAX_QTY`; the sign matches `move_type`; `reference_id` is given for every type except `INITIAL` and `ADJUSTMENT`, and empty for those two.
-- **Check after writing:** the batch's `available_quantity` is still `>= 0`, otherwise it raises an error and the whole transaction rolls back. This is the last line of defence for stock. Callers therefore post their steps in an order that never passes through a negative figure (for example, a mortality from quarantine writes its `DIED` event before its movement).
+- **Check after writing:** the batch's `available_quantity` is still `>= 0`, otherwise it raises `Conflict` (`insufficient_stock`) and the whole transaction rolls back. This is the last line of defence for stock. Callers therefore post their steps in an order that never passes through a negative figure (for example, a mortality from quarantine writes its `DIED` event before its movement).
 - Atomic + audited.
 
 **`acquire_batch_lock(batch_id)`**
@@ -644,7 +647,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`create_batch(product_id, code, initial_qty, start_date, user, notes=None, status="ACTIVE")`**
 - **Permission:** `farm.add_batch`
-- **Preconditions:** the product exists and is active; `code` is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.4.2 (a future date needs `PLANNED`).
+- **Preconditions:** the product exists and is active; `code` is given, uses only letters, digits, hyphen and underscore (40 characters at most), and is not already used (ignoring case); `1 <= initial_qty <= 1,000,000`; `status` is `ACTIVE` or `PLANNED`; `start_date` follows §2.4.2 (a future date needs `PLANNED`).
 - **(Atomic)** Creates the `Batch` row → calls `post_bird_movement(type=INITIAL, quantity=+initial_qty, date=start_date)` → logs to `audit`.
 - A `PLANNED` batch already counts its birds as live, but nothing can be sold from it until it is moved to `ACTIVE`.
 
@@ -652,10 +655,11 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 - **Permission:** `farm.quarantine_stock`
 - Checks the permission, then calls `start_quarantine` (below). This is the entry point for a manual quarantine from a screen. `date` defaults to today.
 
-**`start_quarantine(batch_id, qty, reason, reference_id, date, user)`**
+**`start_quarantine(batch_id, qty, reason, reference_id, date, user, request_key=None)`**
 - **Permission:** none. Internal. Called by `quarantine_stock` (after its permission check) and by `sales.record_return`.
 - **(Atomic & Locked)** Acquires the batch lock → validates `1 <= qty <= MAX_QTY`, `qty <= available_quantity`, `reason` is given, and `date` follows §2.4.2 → writes a `START` event → logs to `audit`.
 - `reference_id` is empty for a manual quarantine, and the `SaleReturnItem` for returned birds.
+- `request_key` is passed only by `quarantine_stock`, which stores it on the `START` (§2.4.6). `sales.record_return` leaves it empty.
 - Does **not** create a `BirdMovement` — the birds are still physically alive, just temporarily unavailable for sale. This is what keeps `live_quantity` and `available_quantity` as two genuinely distinct figures.
 - It exists so that a service can start a quarantine without calling another service's public entry point, and without the caller needing the `farm.quarantine_stock` permission.
 
@@ -690,14 +694,15 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
   4. Logs to `audit` (action `VOID`).
 - **Effect:** `live_quantity` and `available_quantity` go back up by `qty`, and `mortality_rate` ignores the record.
 
-**`create_product(name, sku, user)`**
+**`create_product(name, user, sku=None)`**
 - **Permission:** `farm.add_product`
-- Creates a `Product` with `is_active=True`. `name` is given; `sku` must be unique (ignoring case).
+- Creates a `Product` with `is_active=True`. `name` is given. `sku` is optional: when given it follows the rules of §5.1 and is not used by another product (ignoring case). A duplicate is refused with a message that names the existing product.
 - Atomic + audited.
 
 **`update_product(product_id, changes, user)`**
 - **Permission:** `farm.change_product`
-- `changes` is a `ProductChanges` (§1.3.3). Updates `name` and `is_active` (to deactivate or reactivate). `sku` never changes. `changes` is used to build the audit diff.
+- `changes` is a `ProductChanges` (§1.3.3). Updates `name`, `sku` and `is_active` (to deactivate or reactivate). A `sku` follows the same rules as in `create_product`, and one sent as `None` or blank is cleared. `changes` is used to build the audit diff, computed with `audit.services.field_changes`.
+- **Preconditions:** the product exists; `changes` changes at least one value (an update that changes nothing is refused). Locks the product row first, so the recorded old values are the ones replaced.
 - A deactivated product cannot be added to a sale or used for a new batch. Existing batches and sales are not affected.
 - Atomic + audited.
 
@@ -1391,8 +1396,8 @@ Already in place before step 1 (the pre-build work): the custom `User` model and
 3. `users` — accounts/authentication, `authorize()`, custom permissions, the role groups with several roles per user, and `create_user` / `resend_invite` / `update_user` / `assign_user_permissions` / `deactivate_user` with their last-Admin rules, the invite email and welcome page (with `PASSWORD_RESET_TIMEOUT = 86400`), a read-only admin for the user model, the lower-case username constraint, and `audit_user_session` for sign-in and sign-out (§3.2, §3.4)
 4. `crm` — `Customer` (unique phone and email)
 5. `farm` — `Product`
-6. `farm` — `Batch` + `create_batch` + `change_batch_status`
-7. `farm` — `BirdMovement` + `post_bird_movement` + `acquire_batch_lock`
+6. `farm` — `Batch` + `BirdMovement` + `post_bird_movement` + `acquire_batch_lock` + `create_batch` + `change_batch_status`, built together because `create_batch` posts the opening movement (§5.3). Checks that need later records are added with them: quarantine at step 9 (the `COMPLETED` rule) and confirmed sales at step 12 (the `CANCELLED` rule)
+7. (built together with step 6; the number is kept so the later steps keep theirs)
 8. `farm` — `MortalityRecord` + `record_mortality` (normal case) + `void_mortality` + `adjust_stock`
 9. `farm` — `QuarantineEvent` + `quarantine_stock` / `start_quarantine` / `void_quarantine` / `release_quarantine`, then add the from-quarantine option to `record_mortality`
 10. `sales` — `Sale` + `create_draft_sale` + `update_draft_sale`
