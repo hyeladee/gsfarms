@@ -8,7 +8,8 @@ figure is defined here, once (§2.1, principle 3).
 from django.db.models import Case, F, IntegerField, Sum, When
 from django.db.models.functions import Coalesce
 
-from farm.models import BirdMovement, QuarantineEvent
+from farm.models import Batch, BirdMovement, Product, QuarantineEvent
+from farm.shapes import BatchInfo, ProductInfo
 
 
 def live_quantity(batch_id: int) -> int:
@@ -53,3 +54,24 @@ def quarantine_remaining(start_event_id: int) -> int:
 def available_quantity(batch_id: int) -> int:
     """Birds that can be sold or recorded: live minus quarantined (§5.2)."""
     return live_quantity(batch_id) - quarantined_quantity(batch_id)
+
+
+def get_product(product_id: int) -> ProductInfo | None:
+    """The product's facts for other apps, or None if there is no such product."""
+    product = Product.objects.filter(pk=product_id).first()
+    if product is None:
+        return None
+    return ProductInfo(id=product.pk, name=product.name, is_active=product.is_active)
+
+
+def get_batch(batch_id: int) -> BatchInfo | None:
+    """The batch's facts for other apps, or None if there is no such batch."""
+    batch = Batch.objects.filter(pk=batch_id).first()
+    if batch is None:
+        return None
+    return BatchInfo(
+        id=batch.pk,
+        product_id=batch.product_id,
+        status=batch.status,
+        start_date=batch.start_date,
+    )
