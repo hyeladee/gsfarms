@@ -8,3 +8,8 @@ class DraftSaleChanges(TypedDict, total=False):
     customer_id: int
     channel: str
     discount: Decimal
+
+
+class SaleItemChanges(TypedDict, total=False):
+    quantity: int
+    unit_price: Decimal

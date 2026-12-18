@@ -2,7 +2,6 @@ import uuid
 from decimal import Decimal
 from unittest import mock
 
-from django.apps import apps
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
@@ -12,8 +11,8 @@ from django.utils import timezone
 from audit.models import AuditLog
 from common.admin import ReadOnlyAdmin
 from common.errors import Conflict, NotFound, ValidationFailed
-from sales import selectors, services
-from sales.models import Sale
+from sales import services
+from sales.models import Sale, SaleItem
 from sales.testing import SalesTestCase
 from users import roles
 from users.services import may_view
@@ -30,11 +29,11 @@ class CreateDraftSaleTests(SalesTestCase):
         return services.create_draft_sale(user=user or self.staff, **kwargs)
 
     def test_makes_a_draft_with_nothing_on_it(self):
-        sale = self.create(channel="PHONE")
+        sale = self.create(channel="ONLINE")
         sale.refresh_from_db()
         self.assertEqual(sale.status, "DRAFT")
         self.assertEqual(sale.customer_id, self.customer.pk)
-        self.assertEqual(sale.channel, "PHONE")
+        self.assertEqual(sale.channel, "ONLINE")
         self.assertEqual(sale.discount, Decimal("0.00"))
         self.assertIsNone(sale.date)
         self.assertIsNone(sale.confirmed_at)
@@ -58,13 +57,17 @@ class CreateDraftSaleTests(SalesTestCase):
         self.assertEqual(Sale.objects.count(), 1)
         self.assertEqual(later.sale_number, f"S-{later.pk:06d}")
 
-    def test_every_channel_is_allowed(self):
-        for channel in ("DIRECT", "PHONE", "WHATSAPP", "ONLINE"):
+    def test_the_two_channels_are_allowed(self):
+        for channel in ("DIRECT", "ONLINE"):
             with self.subTest(channel=channel):
                 self.assertEqual(self.create(channel=channel).channel, channel)
 
+    def test_the_channel_defaults_to_direct(self):
+        sale = services.create_draft_sale(self.customer.pk, self.staff)
+        self.assertEqual(sale.channel, "DIRECT")
+
     def test_bad_channel_is_refused_and_nothing_is_written(self):
-        for bad in ("RADIO", "", None, "direct"):
+        for bad in ("RADIO", "", None, "direct", "PHONE", "WHATSAPP"):
             with self.subTest(channel=bad):
                 with self.assertRaises(ValidationFailed) as caught:
                     self.create(channel=bad)
@@ -87,7 +90,7 @@ class CreateDraftSaleTests(SalesTestCase):
                 self.assertEqual(caught.exception.code, "invalid_type")
 
     def test_audited_in_the_same_transaction(self):
-        sale = self.create(channel="WHATSAPP")
+        sale = self.create(channel="ONLINE")
         (row,) = audit_rows(sale)
         self.assertEqual(row.action, "CREATE")
         self.assertEqual(row.user, self.staff)
@@ -96,7 +99,7 @@ class CreateDraftSaleTests(SalesTestCase):
             {
                 "sale_number": sale.sale_number,
                 "customer_id": self.customer.pk,
-                "channel": "WHATSAPP",
+                "channel": "ONLINE",
             },
         )
 
@@ -150,7 +153,7 @@ class UpdateDraftSaleTests(SalesTestCase):
     def setUp(self):
         super().setUp()
         self.sale = services.create_draft_sale(
-            self.customer.pk, "DIRECT", self.staff
+            self.customer.pk, self.staff, "DIRECT"
         )
 
     def update(self, changes, user=None, sale_id=None):
@@ -180,23 +183,25 @@ class UpdateDraftSaleTests(SalesTestCase):
             self.last_audit().changed_values,
             {"channel": {"from": "DIRECT", "to": "ONLINE"}},
         )
+        self.update({"channel": "DIRECT"})
+        self.assertEqual(self.last_audit().changed_values, {"channel": {"from": "ONLINE", "to": "DIRECT"}})
 
     def test_change_several_fields_at_once_with_one_audit_row(self):
-        with mock.patch("sales.services.subtotal", return_value=Decimal("1000.00")):
-            self.update(
-                {"customer_id": self.other_customer.pk, "channel": "PHONE", "discount": Decimal("100.50")}
-            )
+        self.add_item(self.sale, 10, "100.00")  # subtotal 1,000.00
+        self.update(
+            {"customer_id": self.other_customer.pk, "channel": "ONLINE", "discount": Decimal("100.50")}
+        )
         self.sale.refresh_from_db()
         self.assertEqual(
             (self.sale.customer_id, self.sale.channel, self.sale.discount),
-            (self.other_customer.pk, "PHONE", Decimal("100.50")),
+            (self.other_customer.pk, "ONLINE", Decimal("100.50")),
         )
-        self.assertEqual(audit_rows(self.sale).count(), 2)  # create + one update
+        self.assertEqual(audit_rows(self.sale).count(), 2)  # create + one update (the item is SALE_ITEM)
         self.assertEqual(
             self.last_audit().changed_values,
             {
                 "customer_id": {"from": self.customer.pk, "to": self.other_customer.pk},
-                "channel": {"from": "DIRECT", "to": "PHONE"},
+                "channel": {"from": "DIRECT", "to": "ONLINE"},
                 "discount": {"from": "0.00", "to": "100.50"},
             },
         )
@@ -209,10 +214,10 @@ class UpdateDraftSaleTests(SalesTestCase):
         )
 
     def test_returns_the_updated_sale(self):
-        self.assertEqual(self.update({"channel": "PHONE"}).channel, "PHONE")
+        self.assertEqual(self.update({"channel": "ONLINE"}).channel, "ONLINE")
 
     def test_a_key_left_out_is_not_changed(self):
-        self.update({"channel": "PHONE"})
+        self.update({"channel": "ONLINE"})
         self.sale.refresh_from_db()
         self.assertEqual(self.sale.customer_id, self.customer.pk)
         self.assertEqual(self.sale.discount, Decimal("0.00"))
@@ -229,7 +234,7 @@ class UpdateDraftSaleTests(SalesTestCase):
         for key in ("status", "date", "sale_number", "created_by", "cancel_reason", "id"):
             with self.subTest(key=key):
                 with self.assertRaises(ValidationFailed) as caught:
-                    self.update({"channel": "PHONE", key: "x"})
+                    self.update({"channel": "ONLINE", key: "x"})
                 self.assertEqual(caught.exception.code, "unknown_field")
                 self.assertEqual(caught.exception.field, key)
         self.sale.refresh_from_db()
@@ -256,7 +261,7 @@ class UpdateDraftSaleTests(SalesTestCase):
 
     def test_unknown_sale_is_not_found(self):
         with self.assertRaises(NotFound) as caught:
-            self.update({"channel": "PHONE"}, sale_id=999999)
+            self.update({"channel": "ONLINE"}, sale_id=999999)
         self.assertEqual((caught.exception.entity, caught.exception.id), ("Sale", 999999))
 
     def test_only_a_draft_can_be_changed(self):
@@ -264,11 +269,11 @@ class UpdateDraftSaleTests(SalesTestCase):
             status="CONFIRMED", date=timezone.localdate(), confirmed_at=timezone.now()
         )
         with self.assertRaises(Conflict) as caught:
-            self.update({"channel": "PHONE"})
+            self.update({"channel": "ONLINE"})
         self.assertEqual(caught.exception.code, "not_a_draft")
         Sale.objects.filter(pk=self.sale.pk).update(status="CANCELLED")
         with self.assertRaises(Conflict) as caught:
-            self.update({"channel": "PHONE"})
+            self.update({"channel": "ONLINE"})
         self.assertEqual(caught.exception.code, "not_a_draft")
         self.sale.refresh_from_db()
         self.assertEqual(self.sale.channel, "DIRECT")
@@ -284,14 +289,14 @@ class UpdateDraftSaleTests(SalesTestCase):
         self.assertEqual(caught.exception.field, "discount")
 
     def test_discount_up_to_the_subtotal(self):
-        with mock.patch("sales.services.subtotal", return_value=Decimal("1000.00")):
-            self.update({"discount": Decimal("1000.00")})
-            self.sale.refresh_from_db()
-            self.assertEqual(self.sale.discount, Decimal("1000.00"))
-            with self.assertRaises(ValidationFailed) as caught:
-                self.update({"discount": Decimal("1000.01")})
-            self.assertEqual(caught.exception.code, "discount_too_large")
-            self.update({"discount": Decimal("0")})  # and back to nothing
+        self.add_item(self.sale, 10, "100.00")  # subtotal 1,000.00
+        self.update({"discount": Decimal("1000.00")})
+        self.sale.refresh_from_db()
+        self.assertEqual(self.sale.discount, Decimal("1000.00"))
+        with self.assertRaises(ValidationFailed) as caught:
+            self.update({"discount": Decimal("1000.01")})
+        self.assertEqual(caught.exception.code, "discount_too_large")
+        self.update({"discount": Decimal("0")})  # and back to nothing
         self.sale.refresh_from_db()
         self.assertEqual(self.sale.discount, Decimal("0.00"))
 
@@ -305,17 +310,17 @@ class UpdateDraftSaleTests(SalesTestCase):
             True: "invalid_type",
             Decimal("NaN"): "invalid_type",
         }
-        with mock.patch("sales.services.subtotal", return_value=Decimal("1000.00")):
-            for bad, code in cases.items():
-                with self.subTest(value=bad):
-                    with self.assertRaises(ValidationFailed) as caught:
-                        self.update({"discount": bad})
-                    self.assertEqual(caught.exception.code, code)
+        self.add_item(self.sale, 10, "100.00")  # subtotal 1,000.00
+        for bad, code in cases.items():
+            with self.subTest(value=bad):
+                with self.assertRaises(ValidationFailed) as caught:
+                    self.update({"discount": bad})
+                self.assertEqual(caught.exception.code, code)
 
     # permission, lock, rollback ------------------------------------------
 
     def test_who_may_update(self):
-        for user, channel in ((self.admin, "PHONE"), (self.manager, "WHATSAPP"), (self.staff, "ONLINE")):
+        for user, channel in ((self.admin, "ONLINE"), (self.manager, "DIRECT"), (self.staff, "ONLINE")):
             with self.subTest(user=user.username):
                 self.assertEqual(self.update({"channel": channel}, user=user).channel, channel)
         for user in (self.accountant, self.viewer, self.farm_staff):
@@ -331,7 +336,7 @@ class UpdateDraftSaleTests(SalesTestCase):
 
     def test_the_sale_row_is_locked(self):
         with CaptureQueriesContext(connection) as queries:
-            self.update({"channel": "PHONE"})
+            self.update({"channel": "ONLINE"})
         locking = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
         self.assertEqual(len(locking), 1)
         self.assertIn('"sales_sale"', locking[0])
@@ -340,7 +345,7 @@ class UpdateDraftSaleTests(SalesTestCase):
         with self.assertRaises(RuntimeError), mock.patch(
             "sales.services.log_event", side_effect=RuntimeError
         ):
-            self.update({"channel": "PHONE"})
+            self.update({"channel": "ONLINE"})
         self.sale.refresh_from_db()
         self.assertEqual(self.sale.channel, "DIRECT")
 
@@ -387,27 +392,25 @@ class SaleModelRuleTests(SalesTestCase):
 
 
 class SalesWiringTests(SalesTestCase):
-    def test_subtotal_placeholder_ends_when_sale_items_arrive(self):
-        # Build step 11 adds SaleItem. This test then fails on purpose, to make
-        # sales.selectors.subtotal real (and update_draft_sale's discount tests).
-        with self.assertRaises(LookupError):
-            apps.get_model("sales", "SaleItem")
-        sale = services.create_draft_sale(self.customer.pk, "DIRECT", self.staff)
-        self.assertEqual(selectors.subtotal(sale.pk), Decimal("0.00"))
-
     def test_role_permissions(self):
         def held(user):
-            return {p for p in ("sales.add_sale", "sales.change_sale", "sales.view_sale") if user.has_perm(p)}
+            return {
+                p
+                for p in ("sales.add_sale", "sales.change_sale", "sales.view_sale", "sales.view_saleitem")
+                if user.has_perm(p)
+            }
 
-        everything = {"sales.add_sale", "sales.change_sale", "sales.view_sale"}
+        everything = {"sales.add_sale", "sales.change_sale", "sales.view_sale", "sales.view_saleitem"}
         self.assertEqual(held(self.admin), everything)
         self.assertEqual(held(self.manager), everything)
         self.assertEqual(held(self.staff), everything)
-        self.assertEqual(held(self.accountant), {"sales.view_sale"})
-        self.assertEqual(held(self.viewer), {"sales.view_sale"})
+        self.assertEqual(held(self.accountant), {"sales.view_sale", "sales.view_saleitem"})
+        self.assertEqual(held(self.viewer), {"sales.view_sale", "sales.view_saleitem"})
         self.assertEqual(held(self.farm_staff), set())
         for user in (self.admin, self.manager, self.staff, self.accountant, self.viewer, self.farm_staff):
             self.assertFalse(user.has_perm("sales.delete_sale"), user.username)
+            self.assertFalse(user.has_perm("sales.delete_saleitem"), user.username)
+            self.assertFalse(user.has_perm("sales.change_saleitem"), user.username)
 
     def test_who_may_look_at_sales(self):
         for user, expected in (
@@ -416,6 +419,7 @@ class SalesWiringTests(SalesTestCase):
         ):
             with self.subTest(user=user.username):
                 self.assertEqual(may_view(user, Sale), expected)
+                self.assertEqual(may_view(user, SaleItem), expected)
 
     def test_the_admin_site_only_looks(self):
         model_admin = admin.site._registry[Sale]

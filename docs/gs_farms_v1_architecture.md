@@ -98,6 +98,7 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 | `CustomerChanges` | TypedDict | `update_customer` | `name: str`; `phone`, `email`: `str` or `None`; `address`, `notes`: `str` |
 | `ProductChanges` | TypedDict | `update_product` | `name: str`; `sku`: `str` or `None`; `is_active: bool` |
 | `DraftSaleChanges` | TypedDict | `update_draft_sale` | `customer_id: int`, `channel: str`, `discount: Decimal` |
+| `SaleItemChanges` | TypedDict | `update_sale_item` | `quantity: int`, `unit_price: Decimal` |
 | `AccountChanges` | TypedDict | `update_financial_account` | `name: str`, `is_active: bool`, `opening_balance: Decimal`, `opening_date: date` |
 | `ReturnLine` | dataclass | `record_return` (`items`) | `sale_item_id: int`, `quantity: int` |
 | `FieldChange` | TypedDict | audit entry of an update (§8.1), one per changed field | `from`, `to`: values that can be saved as JSON |
@@ -146,7 +147,7 @@ These eight principles apply to every app. Other parts of this document refer to
 4. **No destructive deletes on posted records.** `Sale`, `SaleReturn`, `SaleAdjustment`, `CustomerOpeningBalance`, `Payment`, `FinancialTransaction`, `BirdMovement`, `MortalityRecord`, `QuarantineEvent`, `Expense`, `Transfer` are never hard-deleted once posted. A mistake is fixed with a new compensating entry, by voiding a payment, refund, return, adjustment, opening balance, expense, transfer or mortality record (principle 8), or, for a sale, by cancelling it. The only rows ever deleted are the lines of a `DRAFT` sale (`remove_sale_item`), which have not touched stock or money.
 5. **Atomicity.** Every multi-step business operation runs inside one `transaction.atomic()` block, start to finish, including any cross-app service calls it makes and its audit call (see §2.2).
 6. **Attribution.** Every mutating action carries the acting user (`created_by` / `received_by`). All such FKs use `on_delete=PROTECT` so history can never be orphaned by a user deletion.
-7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** a service that takes a typed money date takes the period lock (§7.3) before anything else. Then, when one operation needs several row locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
+7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** a service that takes a typed money date takes the period lock (§7.3) before anything else. Then, when one operation needs several row locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
 8. **Correction, not silent edit.** An incorrect historical entry is fixed with a compensating entry (e.g. `+5` reversing a mistaken `-5`), never by editing the original row. **Voiding follows the same rule:** the original row stays, is marked `VOIDED` with who, when and why, and the reversing entries are new rows. The void marker is the only thing ever changed on a posted row. The reversing entries carry the date the void is done, never the date of the original, so a locked period is never changed (§2.4.2).
 
 ### 2.2 The Atomic-Audit Rule
@@ -419,6 +420,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | `release_quarantine` | `farm.release_quarantine` | Admin, Farm Manager |
 | `create_draft_sale` | `sales.add_sale` | Admin, Sales Manager, Sales Staff |
 | `add_sale_item` | `sales.change_sale` | Admin, Sales Manager, Sales Staff |
+| `update_sale_item` | `sales.change_sale` | Admin, Sales Manager, Sales Staff |
 | `update_draft_sale` | `sales.change_sale` | Admin, Sales Manager, Sales Staff |
 | `remove_sale_item` | `sales.change_sale` | Admin, Sales Manager, Sales Staff |
 | `confirm_sale` | `sales.confirm_sale` | Admin, Sales Manager |
@@ -739,7 +741,7 @@ Health tracking (symptoms, treatments, diagnoses, medication) is out of scope. O
 | sale_number | CharField | unique. Made by the system from the sale's own id when the draft is created (for example `S-000042`), never typed in and never reused |
 | customer | ForeignKey → `crm.Customer` | required, `PROTECT` |
 | date | DateField | empty while `DRAFT`. Given when the sale is confirmed (default today), under the rules of §2.4.2 |
-| channel | Choices | `DIRECT`, `PHONE`, `WHATSAPP`, `ONLINE` |
+| channel | Choices | `DIRECT`, `ONLINE`. `DIRECT` is the default for a sale entered by staff; `ONLINE` is for the future storefront. More values can be added later with one line and a migration. A sale is never edited after it is confirmed, so a sale entered as `DIRECT` stays `DIRECT` |
 | status | Choices | `DRAFT`, `CONFIRMED`, `CANCELLED`. Allowed changes in §2.4.3 |
 | discount | DecimalField | default `0.00`, `>= 0`, and never more than the subtotal |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
@@ -872,9 +874,9 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 
 ### 6.3 Services (`sales/services.py`)
 
-**`create_draft_sale(customer_id, channel, user, request_key=None)`**
+**`create_draft_sale(customer_id, user, channel="DIRECT", request_key=None)`**
 - **Permission:** `sales.add_sale`
-- Initiates a `Sale` shell in `DRAFT` status, no items yet, `discount = 0`, no `date` yet. The customer must exist. The system makes the `sale_number`.
+- Initiates a `Sale` shell in `DRAFT` status, no items yet, `discount = 0`, no `date` yet. The customer must exist and `channel` is `DIRECT` or `ONLINE` (default `DIRECT`). The system makes the `sale_number` from the sale's own id, in the same transaction (for example `S-000042`).
 - Atomic + audited.
 
 **`update_draft_sale(sale_id, changes, user)`**
@@ -885,14 +887,20 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 
 **`add_sale_item(sale_id, product_id, batch_id, qty, unit_price, user)`**
 - **Permission:** `sales.change_sale`
-- Preconditions: sale is `DRAFT`; the product is active; the batch is `ACTIVE`; `batch.product_id == product_id`; `1 <= qty <= 1,000,000`; `unit_price >= 0` with at most 2 decimal places.
+- Preconditions: sale is `DRAFT`; the product is active; the batch is `ACTIVE`; `batch.product_id == product_id`; `1 <= qty <= 1,000,000`; `unit_price >= 0` with at most 2 decimal places; **the stock is enough**: this sale's items for the batch, this one included, ask for no more than the batch's `available_quantity` (§5.2). A draft does not reserve birds, so another draft can ask for the same birds, and `confirm_sale` checks again under the batch lock. Refusals: `product_not_active`, `batch_not_active`, `batch_product_mismatch` (a `ValidationFailed` on `batch_id`), `insufficient_stock`.
 - Locks the `Sale` row first, so it cannot run at the same time as `confirm_sale`. No line total is stored: it is always worked out from `quantity × unit_price` (§6.1).
-- Atomic + audited.
+- Atomic + audited. Returns the new `SaleItem`.
+
+**`update_sale_item(sale_id, item_id, changes, user)`**
+- **Permission:** `sales.change_sale`
+- `changes` is a `SaleItemChanges` (§1.3.3). Changes the `quantity` or `unit_price` of one line of a draft. To sell another product or batch, remove the line and add a new one. A key that is left out is not changed.
+- **Preconditions:** the sale is `DRAFT`; the item belongs to this sale; `changes` changes at least one value (an update that changes nothing is refused); `1 <= quantity <= 1,000,000`; `unit_price >= 0` with at most 2 decimal places; the sale's `discount` is still not more than the subtotal after the change (`discount_would_exceed_subtotal`). When the quantity changes, up or down, the stock check of `add_sale_item` applies to the new quantity, so after any quantity change the line fits the stock as it is now. If the stock has dropped, the quantity must be lowered to what is available, or the line removed (removing is never refused for stock). A change of `unit_price` alone is not checked for stock.
+- **(Atomic & Locked)** Locks the `Sale` row → checks the preconditions → updates the line → logs to `audit` with the diff, built by `audit.services.field_changes` (§8.2). Returns the `SaleItem`.
 
 **`remove_sale_item(sale_id, item_id, user)`**
 - **Permission:** `sales.change_sale`
-- **Preconditions:** the sale is `DRAFT`; the item belongs to this sale; the sale's `discount` is still not more than the subtotal without this item.
-- **(Atomic & Locked)** Locks the `Sale` row → deletes the item (the only hard delete in the system, allowed because a draft has not touched stock or money) → logs to `audit` (action `DELETE`).
+- **Preconditions:** the sale is `DRAFT`; the item belongs to this sale; the sale's `discount` is still not more than the subtotal without this item (`discount_would_exceed_subtotal`).
+- **(Atomic & Locked)** Locks the `Sale` row → logs to `audit` (action `DELETE`, with the product, batch, quantity and unit price of the line, written before the row goes) → deletes the item (the only hard delete in the system, allowed because a draft has not touched stock or money). Returns the draft `Sale`, so a screen can read its new figures through selectors.
 
 **`confirm_sale(sale_id, user, date=None)`**
 - **Permission:** `sales.confirm_sale`
@@ -1265,7 +1273,7 @@ None.
 - **Mortality limit** is the available stock (or the chosen quarantine incident), not live stock.
 - **Batch status** gates selling: only an `ACTIVE` batch can be sold from. `COMPLETED` and `CANCELLED` are final, and the allowed changes are in §2.4.3. Mortality, quarantine, returns and adjustments work on any status.
 - **Confirming and cancelling sales** is manager-only (Sales Manager, Admin). Granting `sales.confirm_sale` to Sales Staff later is a one-line role change.
-- **Services that make the roles usable** are part of V1: `create_product`, `update_product`, `change_batch_status`, `adjust_stock`, `create_financial_account`, `update_financial_account`, `deactivate_financial_account`, `update_draft_sale`, `remove_sale_item`, `void_mortality`.
+- **Services that make the roles usable** are part of V1: `create_product`, `update_product`, `change_batch_status`, `adjust_stock`, `create_financial_account`, `update_financial_account`, `deactivate_financial_account`, `update_draft_sale`, `update_sale_item`, `remove_sale_item`, `void_mortality`.
 - **Payments and refunds are only recorded on `CONFIRMED` sales.**
 - **Three movement types were added** (`SALE_REVERSAL`, `RETURN`, `RETURN_REVERSAL`) so `reference_id` always has one clear meaning (§5.1).
 - **Voids.** `void_payment` (payments and refunds), `void_expense`, `void_transfer`, `void_return`, `void_mortality`, `void_sale_adjustment` and `void_opening_balance`. A voided row stays in history, marked `VOIDED` with who, when and why. A money void also adds reversing entries dated on the day of the void and linked to the original through `reverses`, so a locked period is never changed. Voiding needs more authority than recording: Admin and Accountant for money, Admin and Sales Manager for returns, Admin and Farm Manager for mortality.
@@ -1305,6 +1313,7 @@ These are wanted but not built in V1. Each one adds columns, tables or apps, and
 - **Weigh-ins and feed conversion.** Weight samples per batch, then the feed conversion ratio from the feed used and the weight gained.
 - **Storefront account linking.** `link_user_account` and the self-service sign-up rule come with the storefront. `Customer.user_account` already exists for it (§4.1).
 - **Adjustments on opening balances.** Forgiving part of an old debt after payments have started, with the same traceability as a sale adjustment (§6.1).
+- **Batch suggestion for a sale.** When a customer asks for more birds than one batch holds, the sale needs one line per batch (§6.1, §6.3), and the system never splits an order by itself. A helper, in the screen or agent layer, can suggest the split (for example the oldest batch first) and then call `add_sale_item` once per batch. It only suggests: the salesperson, or the user who confirms the agent's proposal, decides which batches to use, because age, weight and price differ. It adds no write path and no rule to the services.
 - **Chat channels (Telegram, then WhatsApp).** A chat bot is one more thin adapter beside the web views and the API (§1.1, §1.3): it calls the same services as a real `users.User`, so permissions, audit and the typed errors apply unchanged and no business rule lives in the bot. Rules for when it is built:
   - A table links a Telegram ID or phone number to a `User`; only an Admin can create or revoke a link, and unlinked senders are refused.
   - The `request_key` is a UUID (§5.1), so it is made from the channel and the platform's message id (a fixed, repeatable conversion), never the raw id. A redelivered webhook then makes the same key and records nothing twice.
@@ -1376,7 +1385,7 @@ The system is correct when this sequence works end-to-end, across every app boun
 28. Try an expense of ₦500,000 (`finance.record_expense`). **Refused**, because the account holds only ₦185,000. Try a transfer from an account to itself. **Refused.**
 29. Confirm a second sale of 5 birds, then cancel it with a reason on the next day (`sales.cancel_sale`). [live 901, available 881. The sale shows no balance owed. In revenue reports the sale counts in the period of its confirmation, which does not change, and the cancellation counts, as a deduction of ₦22,500, in the period of the cancellation]
 30. Send the same payment of ₦10,000 twice with the same `request_key` (`finance.record_customer_payment`). [only one payment exists, and only one audit entry]
-31. Try to add a sale item from a batch that is not `ACTIVE` (`sales.add_sale_item`). **Refused.**
+31. Try to add a sale item from a batch that is not `ACTIVE` (`sales.add_sale_item`). **Refused.** Try to add more birds than the batch has available, in one line, or in two lines of the same batch that are too many together. **Refused.** Try to change a line's quantity to more than the available stock (`sales.update_sale_item`), even when the change lowers it. **Refused.** A price-only change is allowed.
 32. Try to change or delete a posted ledger row, in code (including a bulk update) and in Django admin. **Refused.**
 33. Create a second customer and record an opening balance of ₦120,000 for them (`sales.record_opening_balance`, notes "Excel balance"). [that customer's outstanding ₦120,000. No stock moved, no money moved, and the day's revenue is unchanged]
 34. Try a second opening balance for the same customer. **Refused**, because they already have one. Try one of ₦0. **Refused.**
@@ -1406,7 +1415,7 @@ Already in place before step 1 (the pre-build work): the custom `User` model and
 8. `farm` — `MortalityRecord` + `record_mortality` (normal case) + `void_mortality` + `adjust_stock`
 9. `farm` — `QuarantineEvent` + `quarantine_stock` / `start_quarantine` / `void_quarantine` / `release_quarantine`, then add the from-quarantine option to `record_mortality`
 10. `sales` — `Sale` + `create_draft_sale` + `update_draft_sale`
-11. `sales` — `SaleItem` + `add_sale_item` + `remove_sale_item`
+11. `sales` — `SaleItem` + `add_sale_item` + `update_sale_item` + `remove_sale_item`
 12. `finance` — `PeriodLock` + `set_lock_date`, then `sales` — `confirm_sale`
 13. `finance` — `FinancialAccount` + `create_financial_account` / `update_financial_account` / `deactivate_financial_account` + `acquire_account_lock`
 14. `finance` — `FinancialTransaction` + `Payment` + `record_customer_payment`

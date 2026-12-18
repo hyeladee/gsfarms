@@ -34,7 +34,7 @@ _VIEW_QUARANTINE = frozenset({"farm.view_quarantineevent"})
 _START_QUARANTINE = frozenset({"farm.quarantine_stock"}) | _VIEW_QUARANTINE
 _MANAGE_QUARANTINE = frozenset({"farm.release_quarantine"}) | _START_QUARANTINE
 
-_VIEW_SALES = frozenset({"sales.view_sale"})
+_VIEW_SALES = frozenset({"sales.view_sale", "sales.view_saleitem"})
 _EDIT_SALES = frozenset({"sales.add_sale", "sales.change_sale"}) | _VIEW_SALES
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
