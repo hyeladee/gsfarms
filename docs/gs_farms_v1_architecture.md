@@ -1,5 +1,7 @@
 # Farm Management System — V1 Unified Architecture
 
+Co-Authored-By: Claude Sonnet 5.5
+
 This is the single reference document for the system: business rules, data models, service-layer contracts, and app boundaries, all in one place. It supersedes the three documents it was assembled from (business rules doc, API documentation doc, architecture draft) — those should be treated as historical drafts once this is in place.
 
 No code in this document — contracts, fields, formulas, and call sequences only, described precisely enough to implement from.
@@ -281,7 +283,7 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 
 **`User`** — a custom user model: a subclass of Django's `AbstractUser`, set as `AUTH_USER_MODEL` before the first migration is ever run. A proxy of the built-in user is not enough, because it does not change the table.
 - V1 adds no extra fields. The model exists so fields and constraints can be added later without rebuilding the user table and every table that points at it.
-- `username` is stored in lower case and is unique ignoring upper/lower case, enforced by the database (`UniqueConstraint(Lower("username"))`, like the email one). `create_user` lower-cases it, and the login form lower-cases what is typed, so `Dave` and `dave` are the same person.
+- `username` is stored in lower case and is unique ignoring upper/lower case, enforced by the database (`UniqueConstraint(Lower("username"))`, like the email one). `create_user` and `createsuperuser` lower-case it, and sign-in looks names up in lower case (in the user manager, so the login page and the admin login behave the same), so `Dave` and `dave` are the same person.
 - A new user starts with an unusable password (Django's `set_unusable_password()`), so they cannot log in until they set one from the invite link (§3.2).
 - `email` is required and unique, ignoring upper/lower case, enforced by the database (not only by a form).
 - Every other app refers to the user through `settings.AUTH_USER_MODEL` (and `get_user_model()` in code), never by importing a user class directly.
@@ -295,8 +297,10 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 - The account starts **active, with no roles and an unusable password**. No Admin ever types or sees a password. The service sends one **invite email** with a one-time link to the welcome page, where the person chooses a password. Roles are added afterwards with `assign_user_permissions`.
 - **Preconditions:** the username is given, valid for Django, and not already used (ignoring case; it is saved in lower case); the email is given, valid, and not already used (ignoring case).
 - **The email goes out after the transaction commits** (`transaction.on_commit`), never inside it, so a failed send cannot undo the user and a rolled-back user never gets an email. If sending fails, the user still exists, the failure is logged, and an Admin uses `resend_invite`.
+- **The site address.** The invite is sent from a service, which has no web request to take the address from, so links are built from the `SITE_URL` setting. Set it to the public address in every deployed environment.
 - **The invite link** uses Django's one-time token for the user. It stops working when the password is set, and expires after `PASSWORD_RESET_TIMEOUT`, which V1 sets to 24 hours (`86400`; Django's default is 3 days). That one setting also covers normal password-reset links, because Django has a single timeout for both. The invite email says how long the link works. Every link sent stays valid until the password is set or its own 24 hours end, so a forwarded or leaked link is usable for at most that long; an Admin can resend at any time. Setting the password through it is what **verifies the email address**: only someone who can read that mailbox can do it.
 - **Welcome page.** The link opens a dedicated welcome page (`users:welcome`, its own templates), not the password-reset pages. It runs Django's confirm view (token check and password validators are Django's), then sends the person to the login page with a message. If the link is expired or already used, the page says "ask your Admin to send a new invite", because the person cannot use "Forgot password": Django's reset form skips users who have an unusable password.
+- **A deactivated account** can still set a password through an unexpired link, but cannot sign in. No extra check is made on the welcome page.
 - Needs no `request_key` (§2.4.6): the unique username and email already refuse a duplicate.
 - Atomic + audited: action `CREATE`, entity `USER`; the audit data holds the username, email and names, never a token or password.
 
@@ -309,14 +313,14 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 **`update_user(target_user_id, changes, user)`**
 - **Permission:** `users.manage_users`
 - `changes` is a `UserChanges` (§1.3.3); a key that is left out is not changed. It fixes typos made when a user was invited.
-- **Preconditions:** the user exists and is active; `changes` names at least one field. `first_name` and `last_name` can be changed at any time. `username` and `email` can be changed **only while the invite is pending** (the user has not set a password yet); after that they are refused. A new username is saved in lower case and must be valid and unique ignoring case; a new email must be valid and unique ignoring case.
+- **Preconditions:** the user exists and is active; `changes` names at least one field and changes at least one value (an update that changes nothing is refused). `first_name` and `last_name` can be changed at any time. `username` and `email` can be changed **only while the invite is pending** (the user has not set a password yet); after that they are refused. A new username is saved in lower case and must be valid and unique ignoring case; a new email must be valid and unique ignoring case.
 - **If the email changed,** a new invite is sent to the new address after commit (§3.2 `create_user`). Django puts the email into the invite token, so every link sent to the old address stops working at once. A change to the username or names sends no email.
 - Atomic + audited: action `UPDATE`, entity `USER`, with one `{"field": {"from": x, "to": y}}` entry per changed field, built by `audit.services.field_changes` (§8.1, §8.2).
 
 **`assign_user_permissions(target_user_id, group_id, action, user)`**
 - **Permission:** `users.manage_users`
 - Adds a role to a user, or removes one from a user (`action` is `ADD` or `REMOVE`), one role at a time. A user can hold several roles and gets the combined permissions of all of them.
-- **Preconditions:** the user and the role exist; the user is active; **a role can be added only to a user who has already set a password** (an invite that is still pending can hold no role, so a wrong mailbox can never receive access); adding a role the user already has, or removing one the user does not have, is refused; removing `Admin` from the last user holding it is refused.
+- **Preconditions:** the user and the role exist; the user is active; **a role can be added only to a user who has already set a password** (an invite that is still pending can hold no role, so a wrong mailbox can never receive access); adding a role the user already has, or removing one the user does not have, is refused; removing `Admin` is refused unless another **active** user holds it.
 - Atomic + audited (the audit entry names the role and the action).
 
 **`deactivate_user(target_user_id, user)`**
@@ -329,9 +333,9 @@ A new `OUT` entry (a refund, an expense, or the source side of a transfer) is re
 
 **`audit_user_session(user_id, action_type)`**
 - **Permission:** none. Internal, called by the login/logout handlers.
-- Records sign-ins and sign-outs. `action_type` is `LOGIN` or `LOGOUT` (§8.1).
+- Records sign-ins and sign-outs. `action_type` is `LOGIN` or `LOGOUT` (§8.1). A sign-in by an inactive account (possible through the password-reset page, which gives no working session) is not recorded, and neither is a session that simply expires.
 - Opens its own `transaction.atomic()` block, because no business service is wrapping it, and calls `audit.services.log_event()` with that user as both the acting user and the entity (`USER`).
-- Failed sign-in attempts are not written to `AuditLog`. They go to standard Python logging, like permission denials (§3.4.2). Viewing screens is not audited.
+- Failed sign-in attempts are not written to `AuditLog`. They go to standard Python logging, like permission denials (§3.4.2), with the typed username and never the password. Viewing screens is not audited.
 
 ### 3.3 Derived values
 None — `users` computes no business figures.
@@ -340,7 +344,7 @@ None — `users` computes no business figures.
 
 **In short:** Django gives every model four built-in permissions (`add`, `change`, `delete`, `view`). We add a few custom ones for actions that are not plain create/edit, such as `confirm_sale`. Permissions are bundled into **roles** (Django Groups). A user can be given several roles and holds the combined permissions of all of them. Before doing anything, every service asks one question: "does this user hold this permission?"
 
-Roles are created by one setup step (a management command) that can be run again at any time. It creates whatever is missing and makes each role hold exactly the permissions listed below, so every environment gets identical roles and a later release can add permissions just by running it again. It never changes which users hold which roles. The Admin role is a normal group that holds every permission below, so it picks up new permissions automatically.
+Roles are created by one setup step (a management command) that can be run again at any time. It creates whatever is missing and makes each role hold exactly the permissions listed below, so every environment gets identical roles and a later release can add permissions just by running it again. It never changes which users hold which roles. The Admin role is a normal group that holds every permission below, so it picks up new permissions automatically. The command is `setup_roles`, and each deploy runs it straight after the database migrations. It can only grant permissions of models that exist, so while the system is being built, each build step adds its own lines to the list.
 
 #### 3.4.1 `authorize(user, perm, obj=None)` (`users/services.py`)
 - **Purpose:** the single permission check that every user-facing mutating service calls as its first line.
@@ -876,8 +880,8 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 **`update_draft_sale(sale_id, changes, user)`**
 - **Permission:** `sales.change_sale`
 - `changes` is a `DraftSaleChanges` (§1.3.3). Changes `customer_id`, `channel` or `discount` on a draft.
-- **Preconditions:** the sale is `DRAFT`; the customer exists; `0 <= discount <= subtotal`.
-- **(Atomic & Locked)** Locks the `Sale` row → checks the preconditions → updates the fields → logs to `audit` with the diff.
+- **Preconditions:** the sale is `DRAFT`; the customer exists; `0 <= discount <= subtotal`; `changes` changes at least one value (a key that is left out is not changed, and an update that changes nothing is refused, as in the other update services).
+- **(Atomic & Locked)** Locks the `Sale` row → checks the preconditions → updates the fields → logs to `audit` with the diff, built by `audit.services.field_changes` (§8.2).
 
 **`add_sale_item(sale_id, product_id, batch_id, qty, unit_price, user)`**
 - **Permission:** `sales.change_sale`
@@ -1280,6 +1284,7 @@ None.
 ### 9.2 Still open
 - **A return cannot be voided once any of its birds has been released or has died.** The stock difference is then corrected with `adjust_stock`, but the return record keeps its original quantity. This is a deliberate limit: those birds may already be sold, so reversing them automatically could be wrong.
 - **Voiding a mortality that was recorded from quarantine** is not possible in V1 (§5.3). It would need a way to put birds back into a quarantine incident.
+
 - **An old debt cannot be partly forgiven in V1.** An opening balance has no refund, return or adjustment (§6.1). If a customer is excused part of an old debt, either leave it open, or void and re-record a lower amount while nothing has been paid against it. An adjustment for opening balances is planned (§9.4).
 
 ### 9.3 Explicit non-goals for V1

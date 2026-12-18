@@ -1,3 +1,12 @@
 from django.contrib import admin
 
-# Register your models here.
+from common.admin import ReadOnlyAdmin
+from sales.models import Sale
+
+
+@admin.register(Sale)
+class SaleAdmin(ReadOnlyAdmin):
+    list_display = ("sale_number", "customer", "status", "channel", "date", "discount")
+    list_filter = ("status", "channel")
+    list_select_related = ("customer",)
+    search_fields = ("sale_number",)
