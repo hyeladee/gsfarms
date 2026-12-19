@@ -83,6 +83,7 @@ INSTALLED_APPS = [
     "audit.apps.AuditConfig",
     "crm.apps.CrmConfig",
     "farm.apps.FarmConfig",
+    "finance.apps.FinanceConfig",
     "sales.apps.SalesConfig",
 ]
 
