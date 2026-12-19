@@ -38,6 +38,7 @@ from farm.selectors import (
     quarantined_quantity,
 )
 from farm.shapes import ProductChanges
+from sales.selectors import batch_has_confirmed_sale
 from users.services import authorize
 
 _CODE_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
@@ -254,8 +255,11 @@ def change_batch_status(batch_id: int, new_status: str, user) -> Batch:
                 "A batch can be completed only when no birds are left to sell "
                 "and none are in quarantine.",
             )
-        # Build step 12 adds the rule for CANCELLED: refuse when a confirmed
-        # sale uses the batch. No sale can exist before that step.
+        if new == _CANCELLED and batch_has_confirmed_sale(batch.pk):
+            raise Conflict(
+                "batch_has_sales",
+                "A batch that a confirmed sale uses cannot be cancelled.",
+            )
         batch.status = new
         batch.save(update_fields=["status"])
         log_event(user, UPDATE, batch, field_changes({"status": old}, {"status": new}))
