@@ -36,6 +36,7 @@ _MANAGE_QUARANTINE = frozenset({"farm.release_quarantine"}) | _START_QUARANTINE
 
 _VIEW_SALES = frozenset({"sales.view_sale", "sales.view_saleitem"})
 _EDIT_SALES = frozenset({"sales.add_sale", "sales.change_sale"}) | _VIEW_SALES
+_CONFIRM_SALES = frozenset({"sales.confirm_sale"}) | _EDIT_SALES
 
 _VIEW_LOCK = frozenset({"finance.view_periodlock"})
 _SET_LOCK = frozenset({"finance.set_lock_date"}) | _VIEW_LOCK
@@ -49,7 +50,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _MANAGE_MORTALITY
     | _ADJUST_STOCK
     | _MANAGE_QUARANTINE
-    | _EDIT_SALES
+    | _CONFIRM_SALES
     | _SET_LOCK,
     FARM_MANAGER: _EDIT_PRODUCTS
     | _EDIT_BATCHES
@@ -62,7 +63,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_MOVEMENTS
     | _RECORD_MORTALITY
     | _START_QUARANTINE,
-    SALES_MANAGER: _EDIT_CUSTOMERS | _EDIT_SALES | _VIEW_PRODUCTS | _VIEW_BATCHES,
+    SALES_MANAGER: _EDIT_CUSTOMERS | _CONFIRM_SALES | _VIEW_PRODUCTS | _VIEW_BATCHES,
     SALES_STAFF: _EDIT_CUSTOMERS | _EDIT_SALES | _VIEW_PRODUCTS | _VIEW_BATCHES,
     ACCOUNTANT: frozenset({"crm.view_customer"})
     | _VIEW_SALES

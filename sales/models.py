@@ -60,6 +60,7 @@ class Sale(RequestKeyModel, CreatedAtModel):
     cancel_reason = models.TextField(null=True, blank=True, max_length=REASON_MAX_LENGTH)
 
     class Meta:
+        permissions = [("confirm_sale", "Can confirm a sale")]
         constraints = [
             models.UniqueConstraint(
                 Lower("sale_number"), name="sales_sale_number_ci_unique"

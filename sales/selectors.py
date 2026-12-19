@@ -10,7 +10,7 @@ from decimal import Decimal
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.db.models.functions import Coalesce
 
-from sales.models import SaleItem
+from sales.models import Sale, SaleItem
 
 _MONEY = DecimalField(max_digits=20, decimal_places=2)
 
@@ -28,3 +28,27 @@ def quantity_on_sale(sale_id: int, batch_id: int) -> int:
     return SaleItem.objects.filter(sale_id=sale_id, batch_id=batch_id).aggregate(
         total=Coalesce(Sum("quantity"), 0)
     )["total"]
+
+
+def total(sale_id: int) -> Decimal:
+    """The agreed amount of the sale: subtotal minus discount (§6.2)."""
+    discount = (
+        Sale.objects.filter(pk=sale_id).values_list("discount", flat=True).first()
+    )
+    return subtotal(sale_id) - (discount or Decimal("0.00"))
+
+
+def batch_ids(sale_id: int) -> list[int]:
+    """The batches the sale's items use, each once, in ascending id (§2.1)."""
+    return sorted(
+        SaleItem.objects.filter(sale_id=sale_id)
+        .values_list("batch_id", flat=True)
+        .distinct()
+    )
+
+
+def batch_has_confirmed_sale(batch_id: int) -> bool:
+    """Whether any confirmed sale has an item from the batch (§2.4.3)."""
+    return SaleItem.objects.filter(
+        batch_id=batch_id, sale__status=Sale.Status.CONFIRMED
+    ).exists()

@@ -51,7 +51,7 @@ This is a rule about writing, not a limit on how a page is built:
 
 - **Views and URLs belong to the app.** Each app that has screens has its own `views.py` and `urls.py`, and its views call that app's own services. The project's `config/urls.py` includes each app's URLs under a namespace (for example `users:` for `users`, `sales:` for `sales`). A screen lives in the app that owns the service it calls, even when it is reached from another app's page (a payment screen is in `finance`, even if it opens from a sale).
 - **Pages that show data from several apps** (a customer page with its balance) read through that data's owning app, using its selectors, never its tables (§4.2). They write only through the owning app's services.
-- **One public door per app.** An app imports another app's code only from that app's `services.py`, its `selectors.py` (for reading) or its `shapes.py` (the named inputs and results of its services, §1.3.3). It never imports another app's `models.py` or any other module of it, so an app can reorganise its insides without touching the apps that use it. `common` is shared by everyone and is the exception. A foreign key to another app's model is a text reference (for example `"crm.Customer"`), not an import, so it is allowed, in models and in migrations. Tests may read any app's models to check results. `audit` is the one that offers more than services: §8.2 lists what it offers.
+- **One public door per app.** An app imports another app's code only from that app's `services.py`, its `selectors.py` (for reading) or its `shapes.py` (the named inputs and results of its services, §1.3.3). It never imports another app's `models.py` or any other module of it, so an app can reorganise its insides without touching the apps that use it. `common` is shared by everyone and is the exception. A foreign key to another app's model is a text reference (for example `"crm.Customer"`), not an import, so it is allowed, in models and in migrations. Tests may read any app's models to check results. `audit` is the one that offers more than services: §8.2 lists what it offers. **Reading code stays below writing code:** a `selectors.py` imports another app's selectors or shapes, never its services. So reading can never loop back into writing, and two apps cannot import each other in a circle through their selectors (`common/test_boundaries.py` checks both rules).
 - **`web` holds all templates**, in `web/templates/<app>/...` (for example `web/templates/users/login.html`, used by `users` views as `"users/login.html"`). `web` is in `INSTALLED_APPS` and template loading from apps is on, so Django finds them with no extra settings. The folder name is the namespace: one folder per app avoids two apps owning a file with the same name, where the first app in `INSTALLED_APPS` would silently win.
 - **`web` also holds the base layout** (`base.html`), the shared static files, and the views and URLs of central pages that belong to no single app (home, dashboard). It does not route for other apps.
 - None of this changes the rules of §1.1: a view calls one service per user action and never makes a business decision.
@@ -393,7 +393,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | Farm Staff | Day-to-day farm recording: mortality and starting quarantine |
 | Sales Manager | All sales actions, including confirm, cancel, returns (and voiding them), refunds, sale adjustments (and voiding them), and opening balances (and voiding them) |
 | Sales Staff | Customers, draft sales, sale items, recording customer payments. Cannot confirm or cancel |
-| Accountant | Expenses, transfers, financial accounts, refunds, and voiding payments, refunds, expenses and transfers |
+| Accountant | Expenses, transfers, financial accounts, refunds, voiding payments, refunds, expenses and transfers, and setting the lock date |
 | Viewer | Read-only, including the audit log |
 
 **Roles combine.** A person who does two jobs gets both roles, and holds exactly the permissions of the two together, nothing more. Combining roles can also remove a safeguard that the split was meant to give. For example, Sales Staff plus Accountant could record a payment and also void it. Which roles a person gets is the Admin's decision, and every change is audited.
@@ -439,7 +439,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | `void_transfer` | `finance.void_transfer` | Admin, Accountant |
 | `record_expense` | `finance.add_expense` | Admin, Accountant |
 | `execute_transfer` | `finance.execute_transfer` | Admin, Accountant |
-| `set_lock_date` | `finance.set_lock_date` | Admin |
+| `set_lock_date` | `finance.set_lock_date` | Admin, Accountant |
 | `create_financial_account` | `finance.add_financialaccount` | Admin, Accountant |
 | `update_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
 | `deactivate_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
@@ -714,7 +714,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`change_batch_status(batch_id, new_status, user)`**
 - **Permission:** `farm.change_batch`
-- Moves a batch along the changes allowed in §2.4.3. `COMPLETED` and `CANCELLED` are final. Moving to `ACTIVE` needs a `start_date` not after today; moving to `COMPLETED` needs nothing left to sell (`available_quantity == 0`, nothing in quarantine); moving to `CANCELLED` needs that no confirmed sale uses the batch. A change to the same status is refused.
+- Moves a batch along the changes allowed in §2.4.3. `COMPLETED` and `CANCELLED` are final. Moving to `ACTIVE` needs a `start_date` not after today; moving to `COMPLETED` needs nothing left to sell (`available_quantity == 0`, nothing in quarantine); moving to `CANCELLED` needs that no confirmed sale uses the batch (refused with `batch_has_sales`). A change to the same status is refused.
 - Status gates selling: only an `ACTIVE` batch can be sold from (`add_sale_item`, `confirm_sale`). Mortality, quarantine, returns and stock adjustments work on a batch in any status.
 - Atomic + audited.
 
@@ -905,12 +905,13 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 **`confirm_sale(sale_id, user, date=None)`**
 - **Permission:** `sales.confirm_sale`
 - **(Atomic Transaction & Locked)**
-  1. Locks the `Sale` row and checks it is `DRAFT`, has at least one item, its customer exists, `discount <= subtotal`, and `total > 0` (a sale with no value is not allowed; stock that leaves for free is recorded with `adjust_stock` and a note). Checks `date` (default today) against §2.4.2. Stock is checked as it is now, not as it was on that date.
+  1. Takes the period lock in shared mode and reads the lock date (§7.3). Then locks the `Sale` row and checks it is `DRAFT`, has at least one item, its customer exists, `discount <= subtotal`, and `total > 0` (a sale with no value is not allowed; stock that leaves for free is recorded with `adjust_stock` and a note). Checks `date` (default today) against §2.4.2. Stock is checked as it is now, not as it was on that date. **Known limit in V1:** a sale dated up to 30 days back can make the stock of an earlier day look negative when the stock is replayed day by day. Only today's stock is protected. A day-by-day check is a possible later step.
   2. Calls `farm.services.acquire_batch_lock()` for every batch referenced by the sale's items (ascending batch id).
   3. Verifies that every item's product is active, its batch is `ACTIVE`, and the batch belongs to the product. Then verifies that, for each batch, the **total** quantity requested across all of the sale's items for that batch is `<= batch.available_quantity`. (Checking item by item is not enough: two items of 60 on the same batch would each pass against 100 available.)
   4. Sets `status = CONFIRMED`, `date` = the checked date and `confirmed_at` = now.
   5. Calls `farm.services.post_bird_movement()` for each line item (`type=SALE`, `quantity=-item.quantity`, `reference_id` tied to that `SaleItem`, `date` = the sale `date`) — `sales` never writes a `BirdMovement` row itself.
   6. Logs to `audit`.
+- **Refusals:** `not_a_draft`, `no_items`, `discount_would_exceed_subtotal`, `sale_has_no_value` (all `Conflict`); from the date rules of §2.4.2 `date_in_future`, `date_too_old`, `date_too_early` and `period_locked` (`ValidationFailed` on `date`); then `product_not_active`, `batch_not_active`, `batch_product_mismatch` and `insufficient_stock`.
 - This is the canonical example of a multi-app atomic operation: the lock, the validation, the status change, every per-item movement call, and the audit entry are all one transaction — a failure anywhere rolls back the whole confirmation, including any movements already posted for earlier items in the loop.
 
 **`cancel_sale(sale_id, reason, user)`**
@@ -1105,7 +1106,7 @@ Transfers move money between the business's own accounts — they are never reve
 
 **`set_lock_date(locked_until, reason, user)`**
 - **Permission:** `finance.set_lock_date`
-- **Preconditions:** `locked_until` is before today and differs from the current lock date; `reason` is given. It can be moved back to reopen a period; every change is a new row, so the history stays.
+- **Preconditions:** `locked_until` is a date before today (`lock_date_not_past`) and differs from the current lock date (`lock_date_unchanged`); `reason` is given. It can be moved back to reopen a period; every change is a new row, so the history stays.
 - **(Atomic)** Takes the period lock exclusively → creates the `PeriodLock` row → logs to `audit` (entity `PERIOD_LOCK`).
 - **No race with a backdated entry:** the six services of §2.4.2 take the same period lock in shared mode (a PostgreSQL advisory transaction lock) before any row lock, then read the lock date. So an entry is either saved before the lock moves or checked against the new date.
 
@@ -1395,7 +1396,7 @@ The system is correct when this sequence works end-to-end, across every app boun
 38. Give one user two roles (Sales Staff and Farm Staff). They can do the actions of both and nothing else. Try to remove the `Admin` role from the last Admin, and to deactivate the last active Admin. **Refused.** As an Admin, invite a user with `create_user`: the account is active, has no roles and no usable password, one invite email is sent (after commit), and the audit entry holds no password or link. A username typed as `Newbie` is saved as `newbie`. A second user with the same email or username in other letter case, or with an invalid username, is **refused.** A user without `users.manage_users` cannot invite users. Giving a role to a user who has not set a password yet is **refused.** With the invite still pending, `update_user` can fix a typo in the username and email: the old link stops working, one new invite is sent to the new address, and a username or email that is already used (in any letter case) is **refused.** Changing only a name sends no email. The invited user chooses a password through the invite link (a weak password is **refused**); after that `update_user` can still change their names but **refuses** a new username or email, and they can be given a role and can work. `resend_invite` works only for a user with no password yet, and is **refused** for one who has set it.
 39. Run `check_integrity`. [no problems reported]
 40. Every successful step above has an `AuditLog` entry, written inside that operation's own transaction. Voids are logged with action `VOID`. A refused step writes nothing.
-41. **Dates** (run before steps 39 and 40). Record an expense dated 3 days ago on an account opened before then: accepted, and it counts in that day's report. A date in the future, more than 30 days back, or before the account's `opening_date` is **refused**. A payment or refund dated before its sale is **refused**, as is a sale dated before its batch started. An expense dated before the money it spends arrived is **refused**, even though today's balance covers it. An Accountant cannot set the lock date. An Admin sets it to yesterday: an entry dated yesterday is **refused**, one dated today is accepted, a void still works and is dated today, and yesterday's revenue and expenses do not change.
+41. **Dates** (run before steps 39 and 40). Record an expense dated 3 days ago on an account opened before then: accepted, and it counts in that day's report. A date in the future, more than 30 days back, or before the account's `opening_date` is **refused**. A payment or refund dated before its sale is **refused**, as is a sale dated before its batch started. An expense dated before the money it spends arrived is **refused**, even though today's balance covers it. A Sales Manager cannot set the lock date (Admin and Accountant can). An Admin sets it to yesterday: an entry dated yesterday is **refused**, one dated today is accepted, a void still works and is dated today, and yesterday's revenue and expenses do not change.
 
 At that point the system enforces real business invariants end-to-end — not just CRUD forms wired to a database.
 
