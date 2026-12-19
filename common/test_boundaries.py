@@ -27,7 +27,7 @@ def _is_exempt(path: Path) -> bool:
     )
 
 
-def _door_breaks(path: Path, app: str) -> list[str]:
+def _door_breaks(path: Path, app: str, allowed=DOORS) -> list[str]:
     """Every import in the file that goes through a foreign app's back door."""
     breaks = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -43,7 +43,7 @@ def _door_breaks(path: Path, app: str) -> list[str]:
         for target in targets:
             parts = target.split(".")
             if parts[0] in APPS and parts[0] != app:
-                if len(parts) < 2 or parts[1] not in DOORS:
+                if len(parts) < 2 or parts[1] not in allowed:
                     breaks.append(f"{path.relative_to(ROOT)}: imports {target}")
     return breaks
 
@@ -76,5 +76,34 @@ class OnePublicDoorTests(SimpleTestCase):
                 scratch.write_text(good + "\n", encoding="utf-8")
                 try:
                     self.assertEqual(_door_breaks(scratch, "sales"), [])
+                finally:
+                    scratch.unlink()
+
+
+class SelectorsStayBelowServicesTests(SimpleTestCase):
+    """
+    Layering (§1.2): a selectors.py imports another app's selectors or shapes,
+    never its services. Services may import both. So reading code can never
+    loop back into writing code, and two apps cannot import each other in a
+    circle through selectors.
+    """
+
+    ALLOWED = {"selectors", "shapes"}
+
+    def test_selectors_import_no_foreign_services(self):
+        breaks = []
+        for app in sorted(APPS):
+            path = ROOT / app / "selectors.py"
+            if path.exists():
+                breaks += _door_breaks(path, app, self.ALLOWED)
+        self.assertEqual(breaks, [])
+
+    def test_the_check_itself_catches_a_foreign_services_import(self):
+        scratch = ROOT / "sales" / "_scratch_probe.py"
+        for bad, count in (("from farm.services import post_bird_movement", 1), ("from farm.selectors import available_quantity", 0)):
+            with self.subTest(bad=bad):
+                scratch.write_text(bad + "\n", encoding="utf-8")
+                try:
+                    self.assertEqual(len(_door_breaks(scratch, "sales", self.ALLOWED)), count)
                 finally:
                     scratch.unlink()

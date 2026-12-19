@@ -1,17 +1,22 @@
 """Sale services (architecture doc §6.3)."""
 
+import datetime
 from decimal import Decimal
 
 from django.db import transaction
+from django.utils import timezone
 
-from audit.services import CREATE, DELETE, UPDATE, field_changes, log_event
+from audit.services import CONFIRM, CREATE, DELETE, UPDATE, field_changes, log_event
+from common.dates import clean_money_date
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.request_keys import clean_request_key, run_once
 from common.validators import clean_choice, clean_money, clean_quantity
 from crm.selectors import customer_exists
 from farm.selectors import available_quantity, get_batch, get_product
+from farm.services import acquire_batch_lock, post_bird_movement
+from finance.services import acquire_period_lock
 from sales.models import Sale, SaleItem
-from sales.selectors import quantity_on_sale, subtotal
+from sales.selectors import batch_ids, quantity_on_sale, subtotal, total
 from sales.shapes import DraftSaleChanges, SaleItemChanges
 from users.services import authorize
 
@@ -200,6 +205,90 @@ def remove_sale_item(sale_id: int, item_id: int, user) -> Sale:
         )
         item.delete()
     return sale
+
+
+def confirm_sale(
+    sale_id: int, user, date: datetime.date | None = None
+) -> Sale:
+    """
+    Confirm a DRAFT sale: the birds leave stock (§6.3). Everything below is one
+    transaction, so a failure anywhere, even on the last item, undoes it all.
+
+    Lock order (§2.1, principle 7): the period lock, then the Sale row, then
+    the batches in ascending id. Stock is checked as it is now, not as it was
+    on `date`.
+    """
+    authorize(user, "sales.confirm_sale")
+    with transaction.atomic():
+        locked_until = acquire_period_lock()
+        sale = _lock_draft(sale_id)
+        items = list(SaleItem.objects.filter(sale=sale).order_by("pk"))
+        if not items:
+            raise Conflict("no_items", "A sale needs at least one item.")
+        _require_customer(sale.customer_id)
+        sale_subtotal = subtotal(sale.pk)
+        _require_discount_fits(sale, sale_subtotal)
+        if total(sale.pk) <= 0:
+            raise Conflict(
+                "sale_has_no_value",
+                "A sale must be worth more than zero. Birds that leave for free "
+                "are recorded as a stock adjustment, with a note.",
+            )
+        ids = batch_ids(sale.pk)
+        # A batch cannot start later (V1 never changes start_date), so reading
+        # it before the batch locks is safe.
+        latest_start = max(_require_batch(batch).start_date for batch in ids)
+        day = clean_money_date(
+            date, "date", locked_until=locked_until, not_before=latest_start
+        )
+        for batch in ids:
+            acquire_batch_lock(batch)
+        for item in items:
+            product_info = get_product(item.product_id)
+            batch_info = get_batch(item.batch_id)
+            if product_info is None or not product_info.is_active:
+                raise Conflict("product_not_active", "That product is not active.")
+            if batch_info is None or batch_info.status != "ACTIVE":
+                raise Conflict(
+                    "batch_not_active", "Only an active batch can be sold from."
+                )
+            if batch_info.product_id != item.product_id:
+                raise ValidationFailed(
+                    "batch_product_mismatch",
+                    "That batch is not a batch of this product.",
+                    "batch_id",
+                )
+        # The batch's total across all items, not item by item: two items of
+        # 60 on a batch with 100 each pass alone and fail together.
+        for batch in ids:
+            _require_stock(sale.pk, batch, 0)
+        sale.status = Sale.Status.CONFIRMED
+        sale.date = day
+        sale.confirmed_at = timezone.now()
+        sale.save(update_fields=["status", "date", "confirmed_at"])
+        for item in items:
+            post_bird_movement(
+                item.batch_id, -item.quantity, "SALE", item.pk, day, user
+            )
+        log_event(
+            user,
+            CONFIRM,
+            sale,
+            {
+                "status": [Sale.Status.DRAFT, Sale.Status.CONFIRMED],
+                "date": day.isoformat(),
+                "total": f"{total(sale.pk):.2f}",
+                "items": len(items),
+            },
+        )
+    return sale
+
+
+def _require_batch(batch_id: int):
+    batch = get_batch(batch_id)
+    if batch is None:
+        raise NotFound("Batch", batch_id)
+    return batch
 
 
 def _lock_draft(sale_id: int) -> Sale:
