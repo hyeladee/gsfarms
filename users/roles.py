@@ -47,6 +47,10 @@ _EDIT_ACCOUNTS = (
     | _VIEW_ACCOUNTS
 )
 
+_VIEW_PAYMENTS = frozenset({"finance.view_payment"})
+_RECORD_PAYMENTS = frozenset({"finance.add_payment"}) | _VIEW_PAYMENTS
+_VIEW_TRANSACTIONS = frozenset({"finance.view_financialtransaction"})
+
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMIN: frozenset({"users.manage_users", "users.view_user", "audit.view_auditlog"})
     | _EDIT_CUSTOMERS
@@ -58,7 +62,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _MANAGE_QUARANTINE
     | _CONFIRM_SALES
     | _SET_LOCK
-    | _EDIT_ACCOUNTS,
+    | _EDIT_ACCOUNTS
+    | _RECORD_PAYMENTS
+    | _VIEW_TRANSACTIONS,
     FARM_MANAGER: _EDIT_PRODUCTS
     | _EDIT_BATCHES
     | _VIEW_MOVEMENTS
@@ -70,14 +76,26 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_MOVEMENTS
     | _RECORD_MORTALITY
     | _START_QUARANTINE,
-    SALES_MANAGER: _EDIT_CUSTOMERS | _CONFIRM_SALES | _VIEW_PRODUCTS | _VIEW_BATCHES,
-    SALES_STAFF: _EDIT_CUSTOMERS | _EDIT_SALES | _VIEW_PRODUCTS | _VIEW_BATCHES,
+    SALES_MANAGER: _EDIT_CUSTOMERS
+    | _CONFIRM_SALES
+    | _VIEW_PRODUCTS
+    | _VIEW_BATCHES
+    | _RECORD_PAYMENTS
+    | _VIEW_ACCOUNTS,
+    SALES_STAFF: _EDIT_CUSTOMERS
+    | _EDIT_SALES
+    | _VIEW_PRODUCTS
+    | _VIEW_BATCHES
+    | _RECORD_PAYMENTS
+    | _VIEW_ACCOUNTS,
     ACCOUNTANT: frozenset({"crm.view_customer"})
     | _VIEW_SALES
     | _VIEW_PRODUCTS
     | _VIEW_BATCHES
     | _SET_LOCK
-    | _EDIT_ACCOUNTS,
+    | _EDIT_ACCOUNTS
+    | _VIEW_PAYMENTS
+    | _VIEW_TRANSACTIONS,
     VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"})
     | _VIEW_PRODUCTS
     | _VIEW_BATCHES
@@ -86,5 +104,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_QUARANTINE
     | _VIEW_SALES
     | _VIEW_LOCK
-    | _VIEW_ACCOUNTS,
+    | _VIEW_ACCOUNTS
+    | _VIEW_PAYMENTS
+    | _VIEW_TRANSACTIONS,
 }

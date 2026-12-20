@@ -10,6 +10,7 @@ from audit.services import CONFIRM, CREATE, DELETE, UPDATE, field_changes, log_e
 from common.dates import clean_money_date
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.request_keys import clean_request_key, run_once
+from common.transactions import require_transaction
 from common.validators import clean_choice, clean_money, clean_quantity
 from crm.selectors import customer_exists
 from farm.selectors import available_quantity, get_batch, get_product
@@ -17,7 +18,7 @@ from farm.services import acquire_batch_lock, post_bird_movement
 from finance.services import acquire_period_lock
 from sales.models import Sale, SaleItem
 from sales.selectors import batch_ids, quantity_on_sale, subtotal, total
-from sales.shapes import DraftSaleChanges, SaleItemChanges
+from sales.shapes import DraftSaleChanges, SaleInfo, SaleItemChanges
 from users.services import authorize
 
 # The only keys the update services accept (§1.3.3).
@@ -282,6 +283,23 @@ def confirm_sale(
             },
         )
     return sale
+
+
+def acquire_sale_lock(sale_id: int) -> SaleInfo:
+    """
+    Lock the Sale row until the caller's transaction ends, so no other request
+    can change the sale's payments, refunds or status between a check and a
+    write (§2.1, principle 7). Internal: no permission check. Used by the
+    money services of finance, after the period lock and before any account
+    lock.
+    """
+    require_transaction()
+    sale = Sale.objects.select_for_update().filter(pk=sale_id).first()
+    if sale is None:
+        raise NotFound("Sale", sale_id)
+    return SaleInfo(
+        id=sale.pk, customer_id=sale.customer_id, status=sale.status, date=sale.date
+    )
 
 
 def _require_batch(batch_id: int):

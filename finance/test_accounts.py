@@ -483,15 +483,6 @@ class ReadingTests(AccountTestCase):
         with self.assertRaises(NotFound):
             selectors.account_current_balance(999999)
 
-    def test_the_placeholder_selectors_are_replaced_in_step_14(self):
-        # account_has_transactions and account_current_balance return the
-        # opening balance only because FinancialTransaction does not exist yet.
-        # When step 14 adds it, this test fails: make both selectors read the
-        # ledger (doc §7.2), then change the tests that patch them to use real
-        # transactions, and delete this test.
-        names = {model.__name__ for model in apps.get_app_config("finance").get_models()}
-        self.assertNotIn("FinancialTransaction", names)
-
 
 class RoleTests(AccountTestCase):
     def held(self, role):
@@ -506,9 +497,17 @@ class RoleTests(AccountTestCase):
             with self.subTest(role=role):
                 self.assertTrue(edit <= self.held(role))
         self.assertIn("finance.view_financialaccount", self.held(roles.VIEWER))
-        for role in (roles.FARM_MANAGER, roles.FARM_STAFF, roles.SALES_MANAGER, roles.SALES_STAFF):
+        for role in (roles.FARM_MANAGER, roles.FARM_STAFF):
             with self.subTest(role=role):
                 self.assertFalse({p for p in self.held(role) if p.endswith("financialaccount")})
+        # The sales roles may look at accounts, to choose one when taking a
+        # payment (doc §3.4.6), and may change nothing.
+        for role in (roles.SALES_MANAGER, roles.SALES_STAFF):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    {p for p in self.held(role) if p.endswith("financialaccount")},
+                    {"finance.view_financialaccount"},
+                )
         self.assertFalse(
             {"finance.add_financialaccount", "finance.change_financialaccount"} & self.held(roles.VIEWER)
         )

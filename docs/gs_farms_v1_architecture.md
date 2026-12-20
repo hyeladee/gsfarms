@@ -253,7 +253,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Database rules (second line of defence)**, in addition to the field rules above:
   - `BirdMovement`: `quantity` is not zero; the sign matches the type (`INITIAL`, `RETURN`, `SALE_REVERSAL`, `MORTALITY_REVERSAL` positive; `SALE`, `RETURN_REVERSAL`, `MORTALITY` negative; `ADJUSTMENT` either); `reference_id` is empty exactly for `INITIAL` and `ADJUSTMENT`; one movement per (`type`, `reference_id`) for every type except those two, so nothing can be posted twice; one `INITIAL` per batch.
   - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` per mortality record.
-  - `FinancialTransaction`: `amount > 0`; `reverses` is set exactly for `REVERSAL`, and is unique.
+  - `FinancialTransaction`: `amount > 0`; `reverses` is set exactly for `REVERSAL`, and is unique; a `CUSTOMER_PAYMENT` is `IN`, and a `CUSTOMER_REFUND` or `EXPENSE` is `OUT`. `Payment`: `amount > 0`.
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
@@ -455,7 +455,7 @@ Why here: services read across apps internally (for example `crm` reads sales to
 |---|---|
 | Admin | Everything |
 | Farm Manager, Farm Staff | Products, batches, stock movements, mortality, quarantine |
-| Sales Manager, Sales Staff | Customers, sales, returns, adjustments, opening balances, payments and refunds, products, batches (to see available stock) |
+| Sales Manager, Sales Staff | Customers, sales, returns, adjustments, opening balances, payments and refunds, products, batches (to see available stock), and financial accounts (to choose one when taking a payment; the picker shows name and type, never balances) |
 | Accountant | Finance (accounts, transactions, payments and refunds, expenses, transfers), sales, returns, adjustments, opening balances, customers, products, batches |
 | Viewer | Everything, including the audit log |
 
@@ -1114,11 +1114,12 @@ Transfers move money between the business's own accounts — they are never reve
 **`record_customer_payment(sale_id, amount, account_id, method, user, date=None, request_key=None)`**
 - **Permission:** `finance.add_payment`
 - **(Atomic)**
-  1. Locks the `Sale` row and checks it is `CONFIRMED` (payments are only taken on confirmed sales).
+  1. Takes the period lock in shared mode and reads the lock date, then locks the `Sale` row and checks it is `CONFIRMED` (payments are only taken on confirmed sales).
   2. Locks the account (`acquire_account_lock`, after the `Sale` row), then validates `0 < amount <= sale.outstanding_balance` (V1 rejects overpayment — no customer credit/wallet concept yet), that the account exists and is active, and that `method` equals the account's type.
   3. Creates a `FinancialTransaction` (`direction=IN`, `type=CUSTOMER_PAYMENT`).
   4. Creates the child `Payment` row (`type=PAYMENT`) tied to that transaction.
   5. Logs to `audit`.
+- **Refusals:** `sale_not_confirmed`, `account_not_active` and `overpayment` (all `Conflict`); `method_mismatch` (`ValidationFailed` on `method`); and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the account's `opening_date` or the sale `date`. Lock order: the period lock, then the `Sale` row, then the account row (§2.1, principle 7). The same `request_key` returns the payment that already exists (§2.4.6).
 
 **`record_opening_balance_payment(opening_balance_id, amount, account_id, method, user, date=None, request_key=None)`**
 - **Permission:** `finance.add_payment`
