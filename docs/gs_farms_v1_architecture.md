@@ -147,7 +147,7 @@ These eight principles apply to every app. Other parts of this document refer to
 4. **No destructive deletes on posted records.** `Sale`, `SaleReturn`, `SaleAdjustment`, `CustomerOpeningBalance`, `Payment`, `FinancialTransaction`, `BirdMovement`, `MortalityRecord`, `QuarantineEvent`, `Expense`, `Transfer` are never hard-deleted once posted. A mistake is fixed with a new compensating entry, by voiding a payment, refund, return, adjustment, opening balance, expense, transfer or mortality record (principle 8), or, for a sale, by cancelling it. The only rows ever deleted are the lines of a `DRAFT` sale (`remove_sale_item`), which have not touched stock or money.
 5. **Atomicity.** Every multi-step business operation runs inside one `transaction.atomic()` block, start to finish, including any cross-app service calls it makes and its audit call (see §2.2).
 6. **Attribution.** Every mutating action carries the acting user (`created_by` / `received_by`). All such FKs use `on_delete=PROTECT` so history can never be orphaned by a user deletion.
-7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** a service that takes a typed money date takes the period lock (§7.3) before anything else. Then, when one operation needs several row locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services that check an account balance take the account rows in ascending account id instead (no service needs both batches and accounts). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
+7. **Concurrency safety.** Any check-then-consume operation against a derived stock figure (confirming a sale, starting a quarantine) acquires a row-level lock on the batch first, inside the same transaction as the check and the write, so two simultaneous operations can't both succeed against stock that only covers one of them. This is a named, reusable service (`farm.services.acquire_batch_lock`, §5.3), not an ad hoc lock taken independently by each caller. **Lock order:** a service that takes a typed money date takes the period lock (§7.3) before anything else. Then, when one operation needs several row locks, it always takes the `Sale` row first, then the batch rows in ascending batch id. Money services take the account rows in ascending account id, after any `Sale` or opening balance row they lock, and never together with batch rows (no service needs both batches and accounts). This covers the services that check an account balance (`record_refund`, `record_expense`, `execute_transfer`), the two payment services (`record_customer_payment`, `record_opening_balance_payment`) and the account services (`update_financial_account`, `deactivate_financial_account`). One fixed order stops two requests from each holding a lock the other one needs (a deadlock). Services that decide based on a sale's payments, refunds or returns (`add_sale_item`, `update_sale_item`, `update_draft_sale`, `remove_sale_item`, `confirm_sale`, `cancel_sale`, `record_customer_payment`, `record_refund`, `record_return`, `record_sale_adjustment`, `void_payment`, `void_return`, `void_sale_adjustment`) lock the `Sale` row first, so no concurrent request can change those figures between the check and the write. The services that work on a customer's opening balance (`record_opening_balance_payment`, `void_opening_balance`, and `void_payment` when the payment belongs to one) lock the `CustomerOpeningBalance` row first instead; none of them also needs a sale or a batch.
 8. **Correction, not silent edit.** An incorrect historical entry is fixed with a compensating entry (e.g. `+5` reversing a mistaken `-5`), never by editing the original row. **Voiding follows the same rule:** the original row stays, is marked `VOIDED` with who, when and why, and the reversing entries are new rows. The void marker is the only thing ever changed on a posted row. The reversing entries carry the date the void is done, never the date of the original, so a locked period is never changed (§2.4.2).
 
 ### 2.2 The Atomic-Audit Rule
@@ -228,7 +228,7 @@ Anything not in these tables is refused. A status never changes to itself (that 
 | `Sale` | `DRAFT → CONFIRMED`, `DRAFT → CANCELLED`, `CONFIRMED → CANCELLED` (only when §6.3 allows). `CANCELLED` is final |
 | `Batch` | `PLANNED → ACTIVE`, `PLANNED → CANCELLED`, `ACTIVE → COMPLETED`, `ACTIVE → CANCELLED`. `COMPLETED` and `CANCELLED` are final. Moving to `ACTIVE` needs `start_date` not after today. Moving to `COMPLETED` needs `available_quantity == 0` and nothing in quarantine. Moving to `CANCELLED` needs that no confirmed sale uses the batch |
 | `Payment`, `SaleReturn`, `SaleAdjustment`, `CustomerOpeningBalance`, `Expense`, `Transfer`, `MortalityRecord` | `POSTED → VOIDED`. `VOIDED` is final, and a record is voided only once |
-| `Product`, `FinancialAccount` | `is_active` can be switched either way. An account can be deactivated only when its balance is `0` |
+| `Product`, `FinancialAccount` | `is_active` can be switched either way. An account can be deactivated only when its balance is `0`, and an account that is switched to inactive through `update_financial_account` follows the same rule (§7.3) |
 
 **Batch status gates selling:** a sale line can only be added to, and a sale can only be confirmed from, an `ACTIVE` batch of an active product. Mortality, quarantine, returns and stock adjustments are allowed on a batch in any status, because birds that exist must always be recordable.
 
@@ -1102,7 +1102,8 @@ Transfers move money between the business's own accounts — they are never reve
 
 **`acquire_account_lock(account_ids)`**
 - **Permission:** none. Internal, callable only from other services in `finance`.
-- Locks the given account rows (`select_for_update`) in ascending account id, inside the caller's transaction. Refuses to run outside a transaction. Used by `record_refund`, `record_expense` and `execute_transfer`, so the balance check and the write cannot be split by another request (§2.4.7).
+- Locks the given account rows (`select_for_update`) in ascending account id, inside the caller's transaction, and returns the locked accounts by id. An id that does not exist is a `NotFound` error. Refuses to run outside a transaction. Used by `record_refund`, `record_expense` and `execute_transfer`, so the balance check and the write cannot be split by another request (§2.4.7).
+- Also used by `record_customer_payment` and `record_opening_balance_payment` (after the `Sale` or opening balance row), so a payment cannot land on an account at the moment it is being deactivated or its opening balance is being changed, and by `update_financial_account` and `deactivate_financial_account`. Voids do not lock the account, because they are never blocked by it.
 
 **`set_lock_date(locked_until, reason, user)`**
 - **Permission:** `finance.set_lock_date`
@@ -1114,7 +1115,7 @@ Transfers move money between the business's own accounts — they are never reve
 - **Permission:** `finance.add_payment`
 - **(Atomic)**
   1. Locks the `Sale` row and checks it is `CONFIRMED` (payments are only taken on confirmed sales).
-  2. Validates `0 < amount <= sale.outstanding_balance` (V1 rejects overpayment — no customer credit/wallet concept yet), that the account exists and is active, and that `method` equals the account's type.
+  2. Locks the account (`acquire_account_lock`, after the `Sale` row), then validates `0 < amount <= sale.outstanding_balance` (V1 rejects overpayment — no customer credit/wallet concept yet), that the account exists and is active, and that `method` equals the account's type.
   3. Creates a `FinancialTransaction` (`direction=IN`, `type=CUSTOMER_PAYMENT`).
   4. Creates the child `Payment` row (`type=PAYMENT`) tied to that transaction.
   5. Logs to `audit`.
@@ -1124,7 +1125,7 @@ Transfers move money between the business's own accounts — they are never reve
 - Takes a payment toward a customer's opening balance. It is a separate service from `record_customer_payment` because the target and the lock are different (§1.1).
 - **(Atomic)**
   1. Locks the `CustomerOpeningBalance` row and checks it is `POSTED`.
-  2. Validates `0 < amount <= outstanding_balance` (no overpayment), that the account exists and is active, and that `method` equals the account's type.
+  2. Locks the account (`acquire_account_lock`, after the opening balance row), then validates `0 < amount <= outstanding_balance` (no overpayment), that the account exists and is active, and that `method` equals the account's type.
   3. Creates a `FinancialTransaction` (`direction=IN`, `type=CUSTOMER_PAYMENT`).
   4. Creates the child `Payment` row (`type=PAYMENT`, `opening_balance` set, `sale` empty) tied to that transaction.
   5. Logs to `audit`.
@@ -1189,18 +1190,22 @@ Transfers move money between the business's own accounts — they are never reve
 
 **`create_financial_account(name, type, opening_balance, user, opening_date=None)`**
 - **Permission:** `finance.add_financialaccount`
-- Creates a `FinancialAccount` (`is_active=True`). `name` is given and not already used (ignoring case); `type` is one of the listed values; `opening_balance >= 0`; `opening_date` (default today) is not after today.
+- Creates a `FinancialAccount` (`is_active=True`). `name` is given and not already used (ignoring case); `type` is one of the listed values; `opening_balance >= 0`; `opening_date` (default today) is not after today. `opening_date` has no backdate limit and no lock-date check, because no money has moved on the account yet. A name that is already used is refused (`account_name_taken`); the database rule of §2.4.5 stops two requests at once.
 - Atomic + audited.
 
 **`update_financial_account(account_id, changes, user)`**
 - **Permission:** `finance.change_financialaccount`
-- `changes` is an `AccountChanges` (§1.3.3). Changes `name`, `is_active`, `opening_balance` or `opening_date`. `type` never changes. `opening_balance` and `opening_date` can change only while the account has no transactions at all, so a wrong starting figure can be corrected before use and never afterwards. Switching `is_active` to false follows the rule of `deactivate_financial_account`; switching it back to true reactivates the account.
-- Atomic + audited. `changes` is used to build the audit diff.
+- `changes` is an `AccountChanges` (§1.3.3). Changes `name`, `is_active`, `opening_balance` or `opening_date`. `type` never changes (a `type` key is refused with `unknown_field`). A key sent as `None` is refused (`required`): an account has nothing to clear.
+- **Preconditions:** the account exists; `changes` changes at least one value (an update that changes nothing is refused with `nothing_to_change`, as in the other update services). `opening_balance` and `opening_date` can change only while the account has no transactions at all (`account_has_transactions`), so a wrong starting figure can be corrected before use and never afterwards. A new name must not be used by another account, ignoring case (`account_name_taken`); the account's own name may change case.
+- **An inactive account holds nothing.** When the change includes `is_active` or `opening_balance` and the account ends up inactive, its balance after the change must be `0` (`account_balance_not_zero`). So switching `is_active` to false follows the rule of `deactivate_financial_account`, and an inactive account's opening balance cannot be set above `0`. Switching `is_active` back to true reactivates the account. Renaming an inactive account that still holds money is allowed, because that change does not touch the balance.
+- **(Atomic & Locked)** Locks the account row (`acquire_account_lock`) before checking, so the figures checked are the ones replaced and no payment can slip in between.
+- Atomic + audited. `changes` is used to build the audit diff, built by `audit.services.field_changes` (§8.2).
+- **Known V1 limit:** changing the `opening_balance` of an account that has no transactions can change that account's balance on a day on or before the lock date, because the lock date protects transaction dates only (§2.4.2). This is accepted in V1: an account without transactions has no period figures to disturb.
 
 **`deactivate_financial_account(account_id, user)`**
 - **Permission:** `finance.change_financialaccount`
-- Sets `is_active=False`. **Precondition:** the account balance is `0`, so no money is left in an account nobody can use. Accounts referenced by any transaction are never deleted.
-- An inactive account cannot be used for a new payment, refund, expense or transfer. Voids on it still work.
+- Locks the account row (`acquire_account_lock`), then sets `is_active=False`. **Preconditions:** the account is active (`already_inactive`) and its balance is `0` (`account_balance_not_zero`), so no money is left in an account nobody can use. Accounts referenced by any transaction are never deleted.
+- An inactive account cannot be used for a new payment, refund, expense or transfer. Voids on it still work, and a void can put money back into an inactive account. The account is then reactivated to use that money.
 - Atomic + audited.
 
 No app outside `finance` creates a `FinancialTransaction`. `Payment` rows (payments and refunds) live in `finance` and are created only by `record_customer_payment`, `record_opening_balance_payment` and `record_refund`, which views call directly. `sales` reads payment figures for its derived values (§6.2) but never writes them. `finance` owns every row that touches an account balance.

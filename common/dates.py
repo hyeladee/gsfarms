@@ -4,7 +4,8 @@ Business dates (architecture doc §2.4.2).
 "Today" is always today in the business time zone (settings.TIME_ZONE,
 Africa/Lagos). The user may date farm events (clean_farm_date) and money and
 sales (clean_money_date). Voids, cancellations, adjustments and opening
-balances are always today().
+balances are always today(). A financial account's opening date
+(clean_opening_date) is not after today and has no backdate limit.
 """
 
 from datetime import date, datetime, timedelta
@@ -78,4 +79,23 @@ def clean_money_date(
             "period_locked", f"Dates up to {locked_until} are locked.", field
         )
     _require_not_before(value, field, not_before)
+    return value
+
+
+def clean_opening_date(value: date | None, field: str = "opening_date") -> date:
+    """
+    The day a financial account's opening balance counts from (§7.1).
+
+    None means today. Not in the future. There is no backdate limit and no lock
+    date: an account is opened on the day its balance was true, which can be
+    long ago (the move from Excel). Nothing can be dated before it.
+    """
+    current = today()
+    if value is None:
+        return current
+    # datetime is a subclass of date, and must not slip through.
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValidationFailed("invalid_type", "Enter a date.", field)
+    if value > current:
+        raise ValidationFailed("date_in_future", "The date is in the future.", field)
     return value
