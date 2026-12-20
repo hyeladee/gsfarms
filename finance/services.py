@@ -7,8 +7,9 @@ from decimal import Decimal
 from django.db import IntegrityError, connection, transaction
 
 from audit.services import CREATE, UPDATE, field_changes, log_event
-from common.dates import clean_opening_date, today
+from common.dates import clean_money_date, clean_opening_date, today
 from common.errors import Conflict, NotFound, ValidationFailed
+from common.request_keys import clean_request_key, run_once
 from common.transactions import require_transaction
 from common.validators import (
     NAME_MAX_LENGTH,
@@ -17,13 +18,14 @@ from common.validators import (
     clean_reason,
     clean_text,
 )
-from finance.models import FinancialAccount, PeriodLock
+from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
 from finance.selectors import (
     account_current_balance,
     account_has_transactions,
     lock_date,
 )
 from finance.shapes import AccountChanges
+from sales.selectors import outstanding_balance
 from users.services import authorize
 
 # One fixed number names the period lock. PostgreSQL advisory locks are
@@ -297,3 +299,105 @@ def _require_zero_balance(balance: Decimal) -> None:
             "account_balance_not_zero",
             "An inactive account must have a balance of 0. Move the money out first.",
         )
+
+
+def record_customer_payment(
+    sale_id: int,
+    amount: Decimal,
+    account_id: int,
+    method: str,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> Payment:
+    """
+    Take a payment on a CONFIRMED sale (§7.3). One transaction: a transaction
+    row (IN, CUSTOMER_PAYMENT), the Payment that points at it, and the audit
+    entry.
+
+    Lock order (§2.1, principle 7): the period lock, then the Sale row, then
+    the account row. Sending the same request_key again returns the payment
+    that already exists and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.add_payment")
+    sale_id = _clean_id(sale_id, "sale_id")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    method = clean_choice(method, FinancialAccount.Type.values, "method")
+    key = clean_request_key(request_key)
+
+    def work() -> Payment:
+        # The sales door back into finance is a function-level import: sales
+        # already imports finance.services, so a module-level import here
+        # would be a circle.
+        from sales.services import acquire_sale_lock
+
+        locked_until = acquire_period_lock()
+        sale = acquire_sale_lock(sale_id)
+        if sale.status != "CONFIRMED":
+            raise Conflict(
+                "sale_not_confirmed", "Payments are only taken on a confirmed sale."
+            )
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if account.type != method:
+            raise ValidationFailed(
+                "method_mismatch",
+                "The payment method must be the type of the account.",
+                "method",
+            )
+        day = clean_money_date(
+            date,
+            "date",
+            locked_until=locked_until,
+            not_before=max(account.opening_date, sale.date),
+        )
+        owed = outstanding_balance(sale.id)
+        if amount > owed:
+            raise Conflict(
+                "overpayment",
+                f"The customer owes {owed:.2f} on this sale. "
+                "A payment cannot be more than that.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.IN,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.CUSTOMER_PAYMENT,
+            reference=f"Sale {sale.id}",
+            created_by=user,
+        )
+        payment = Payment.objects.create(
+            sale_id=sale.id,
+            type=Payment.Type.PAYMENT,
+            financial_transaction=money,
+            amount=amount,
+            method=method,
+            received_by=user,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            payment,
+            {
+                "sale_id": sale.id,
+                "type": Payment.Type.PAYMENT,
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "method": method,
+                "date": day.isoformat(),
+                "transaction_id": money.pk,
+            },
+        )
+        return payment
+
+    return run_once(Payment, key, work)
+
+
+def _clean_id(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValidationFailed("invalid_type", "Enter a valid id.", field)
+    return value
