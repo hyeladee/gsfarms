@@ -158,8 +158,7 @@ class FinancialTransaction(LedgerModel):
 class Payment(RequestKeyModel, VoidMarkerModel):
     """
     Money received from a customer, or paid back to one (§7.1). `type` says
-    which. Written by record_customer_payment() (and, in later steps, by the
-    refund service); the only change ever allowed is being voided.
+    which. Written by record_customer_payment() and record_refund(); the only change ever allowed is being voided.
     """
 
     class Type(models.TextChoices):
@@ -190,6 +189,10 @@ class Payment(RequestKeyModel, VoidMarkerModel):
     )
 
     class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_refund", "Can pay money back to a customer"),
+            ("void_payment", "Can void a payment or a refund"),
+        ]
         constraints = VoidMarkerModel.Meta.constraints + [
             models.CheckConstraint(
                 condition=models.Q(amount__gt=0),
