@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from common.admin import ReadOnlyAdmin
-from finance.models import FinancialAccount, PeriodLock
+from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
 
 
 @admin.register(FinancialAccount)
@@ -14,3 +14,17 @@ class FinancialAccountAdmin(ReadOnlyAdmin):
 class PeriodLockAdmin(ReadOnlyAdmin):
     list_display = ("created_at", "locked_until", "reason", "created_by")
     list_select_related = ("created_by",)
+
+
+@admin.register(FinancialTransaction)
+class FinancialTransactionAdmin(ReadOnlyAdmin):
+    list_display = ("id", "date", "account", "direction", "amount", "type", "reverses")
+    list_filter = ("type", "direction")
+    list_select_related = ("account",)
+
+
+@admin.register(Payment)
+class PaymentAdmin(ReadOnlyAdmin):
+    list_display = ("id", "sale", "type", "amount", "method", "status", "received_by")
+    list_filter = ("type", "status", "method")
+    list_select_related = ("sale", "received_by")

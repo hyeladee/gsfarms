@@ -6,24 +6,31 @@ from decimal import Decimal
 
 from django.db import IntegrityError, connection, transaction
 
-from audit.services import CREATE, UPDATE, field_changes, log_event
-from common.dates import clean_opening_date, today
+from audit.services import CREATE, UPDATE, VOID, field_changes, log_event
+from common.dates import clean_money_date, clean_opening_date, today
 from common.errors import Conflict, NotFound, ValidationFailed
+from common.request_keys import clean_request_key, run_once
 from common.transactions import require_transaction
 from common.validators import (
     NAME_MAX_LENGTH,
+    NOTES_MAX_LENGTH,
     clean_choice,
     clean_money,
     clean_reason,
     clean_text,
 )
-from finance.models import FinancialAccount, PeriodLock
+from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
 from finance.selectors import (
     account_current_balance,
     account_has_transactions,
+    account_lowest_balance_since,
     lock_date,
+    sale_amount_paid,
+    sale_amount_refunded,
+    sale_lowest_net_paid_since,
 )
 from finance.shapes import AccountChanges
+from sales.selectors import outstanding_balance
 from users.services import authorize
 
 # One fixed number names the period lock. PostgreSQL advisory locks are
@@ -297,3 +304,281 @@ def _require_zero_balance(balance: Decimal) -> None:
             "account_balance_not_zero",
             "An inactive account must have a balance of 0. Move the money out first.",
         )
+
+
+def record_customer_payment(
+    sale_id: int,
+    amount: Decimal,
+    account_id: int,
+    method: str,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> Payment:
+    """
+    Take a payment on a CONFIRMED sale (§7.3). One transaction: a transaction
+    row (IN, CUSTOMER_PAYMENT), the Payment that points at it, and the audit
+    entry.
+
+    Lock order (§2.1, principle 7): the period lock, then the Sale row, then
+    the account row. Sending the same request_key again returns the payment
+    that already exists and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.add_payment")
+    sale_id = _clean_id(sale_id, "sale_id")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    method = clean_choice(method, FinancialAccount.Type.values, "method")
+    key = clean_request_key(request_key)
+
+    def work() -> Payment:
+        # The sales door back into finance is a function-level import: sales
+        # already imports finance.services, so a module-level import here
+        # would be a circle.
+        from sales.services import acquire_sale_lock
+
+        locked_until = acquire_period_lock()
+        sale = acquire_sale_lock(sale_id)
+        if sale.status != "CONFIRMED":
+            raise Conflict(
+                "sale_not_confirmed", "Payments are only taken on a confirmed sale."
+            )
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if account.type != method:
+            raise ValidationFailed(
+                "method_mismatch",
+                "The payment method must be the type of the account.",
+                "method",
+            )
+        day = clean_money_date(
+            date,
+            "date",
+            locked_until=locked_until,
+            not_before=max(account.opening_date, sale.date),
+        )
+        owed = outstanding_balance(sale.id)
+        if amount > owed:
+            raise Conflict(
+                "overpayment",
+                f"The customer owes {owed:.2f} on this sale. "
+                "A payment cannot be more than that.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.IN,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.CUSTOMER_PAYMENT,
+            reference=f"Sale {sale.id}",
+            created_by=user,
+        )
+        payment = Payment.objects.create(
+            sale_id=sale.id,
+            type=Payment.Type.PAYMENT,
+            financial_transaction=money,
+            amount=amount,
+            method=method,
+            received_by=user,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            payment,
+            {
+                "sale_id": sale.id,
+                "type": Payment.Type.PAYMENT,
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "method": method,
+                "date": day.isoformat(),
+                "transaction_id": money.pk,
+            },
+        )
+        return payment
+
+    return run_once(Payment, key, work)
+
+
+def record_refund(
+    sale_id: int,
+    amount: Decimal,
+    account_id: int,
+    method: str,
+    user,
+    date: datetime.date | None = None,
+    notes: str | None = None,
+    request_key=None,
+) -> Payment:
+    """
+    Pay money back to a customer on a CONFIRMED sale (§7.3). One transaction:
+    a transaction row (OUT, CUSTOMER_REFUND), the Payment (REFUND) that points
+    at it, and the audit entry. It touches no stock and no return.
+
+    Lock order (§2.1, principle 7): the period lock, then the Sale row, then
+    the account row. The amount cannot be more than net_paid at the end of any
+    day from `date` to today, and the account may not go below zero on any of
+    those days (§2.4.7). Sending the same request_key again returns the refund
+    that already exists and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.record_refund")
+    sale_id = _clean_id(sale_id, "sale_id")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    method = clean_choice(method, FinancialAccount.Type.values, "method")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH)
+    key = clean_request_key(request_key)
+
+    def work() -> Payment:
+        from sales.services import acquire_sale_lock
+
+        locked_until = acquire_period_lock()
+        sale = acquire_sale_lock(sale_id)
+        if sale.status != "CONFIRMED":
+            raise Conflict(
+                "sale_not_confirmed", "Refunds are only paid on a confirmed sale."
+            )
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if account.type != method:
+            raise ValidationFailed(
+                "method_mismatch",
+                "The refund method must be the type of the account.",
+                "method",
+            )
+        day = clean_money_date(
+            date,
+            "date",
+            locked_until=locked_until,
+            not_before=max(account.opening_date, sale.date),
+        )
+        net_paid = sale_amount_paid(sale.id) - sale_amount_refunded(sale.id)
+        if amount > net_paid:
+            raise Conflict(
+                "refund_exceeds_paid",
+                f"The customer has paid {net_paid:.2f} and not been refunded. "
+                "A refund cannot be more than that.",
+            )
+        if amount > sale_lowest_net_paid_since(sale.id, day):
+            raise Conflict(
+                "refund_exceeds_paid",
+                "On that date the customer had paid less than this refund, "
+                "so it cannot be dated then.",
+            )
+        if amount > account_lowest_balance_since(account.pk, day):
+            raise Conflict(
+                "overdraft",
+                "The account does not have enough money for this refund.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.OUT,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.CUSTOMER_REFUND,
+            reference=f"Sale {sale.id}",
+            created_by=user,
+        )
+        refund = Payment.objects.create(
+            sale_id=sale.id,
+            type=Payment.Type.REFUND,
+            financial_transaction=money,
+            amount=amount,
+            method=method,
+            notes=text,
+            received_by=user,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            refund,
+            {
+                "sale_id": sale.id,
+                "type": Payment.Type.REFUND,
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "method": method,
+                "date": day.isoformat(),
+                "transaction_id": money.pk,
+            },
+        )
+        return refund
+
+    return run_once(Payment, key, work)
+
+
+def void_payment(payment_id: int, reason: str, user) -> Payment:
+    """
+    Void a payment or a refund recorded by mistake (§7.3). The row stays, marked
+    VOIDED, and a REVERSAL transaction (same account and amount, opposite
+    direction, dated today) cancels its money. Never blocked by a balance
+    (§2.4.7). Needs no request_key: a second void is already refused.
+
+    Lock order: the Sale row first. No account lock is needed, because every
+    payment and refund on the sale locks the same Sale row first.
+    """
+    authorize(user, "finance.void_payment")
+    payment_id = _clean_id(payment_id, "payment_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        found = Payment.objects.filter(pk=payment_id).first()
+        if found is None:
+            raise NotFound("Payment", payment_id)
+        # The Sale lock first, then read the payment again: it may have been
+        # voided while we waited.
+        from sales.services import acquire_sale_lock
+
+        sale = acquire_sale_lock(found.sale_id)
+        payment = Payment.objects.select_for_update().get(pk=payment_id)
+        if payment.status != Payment.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        if sale.status != "CONFIRMED":
+            raise Conflict(
+                "sale_not_confirmed",
+                "Only payments on a confirmed sale can be voided.",
+            )
+        if payment.type == Payment.Type.PAYMENT:
+            net_paid = sale_amount_paid(sale.id) - sale_amount_refunded(sale.id)
+            if payment.amount > net_paid:
+                raise Conflict(
+                    "void_exceeds_net_paid",
+                    "The customer has been refunded. Void the refund first.",
+                )
+        original = payment.financial_transaction
+        opposite = (
+            FinancialTransaction.Direction.OUT
+            if original.direction == FinancialTransaction.Direction.IN
+            else FinancialTransaction.Direction.IN
+        )
+        reversal = FinancialTransaction.objects.create(
+            account_id=original.account_id,
+            direction=opposite,
+            amount=original.amount,
+            date=today(),
+            type=FinancialTransaction.Type.REVERSAL,
+            reverses=original,
+            reference=f"Void of {payment.type.lower()} {payment.pk}",
+            created_by=user,
+        )
+        payment.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            payment,
+            {
+                "status": {"from": "POSTED", "to": "VOIDED"},
+                "void_reason": why,
+                "reversal_transaction_id": reversal.pk,
+            },
+        )
+    return payment
+
+
+def _clean_id(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValidationFailed("invalid_type", "Enter a valid id.", field)
+    return value
