@@ -1136,12 +1136,13 @@ Transfers move money between the business's own accounts — they are never reve
 - **Permission:** `finance.record_refund`
 - Full or partial: `amount` can be any amount up to what the customer has paid and has not yet been refunded. Several partial refunds are allowed until `net_paid` reaches 0.
 - **(Atomic)**
-  1. Locks the `Sale` row and checks it is `CONFIRMED`.
-  2. Locks the account (`acquire_account_lock`) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.4.7). `date` follows §2.4.2, and `amount` must also be no more than `net_paid` at the end of every day from `date` to today, so a refund is never dated before the money it gives back.
+  1. Takes the period lock in shared mode and reads the lock date, then locks the `Sale` row and checks it is `CONFIRMED`.
+  2. Locks the account (`acquire_account_lock`, after the `Sale` row) and validates `0 < amount <= sale.net_paid`, that the account is active, that `method` equals the account's type, and that the account balance is at least `amount` (no overdraft, §2.4.7). `date` follows §2.4.2, and `amount` must also be no more than `net_paid` at the end of every day from `date` to today, so a refund is never dated before the money it gives back.
   3. Creates a `FinancialTransaction` (`direction=OUT`, `type=CUSTOMER_REFUND`).
   4. Creates the child `Payment` row (`type=REFUND`) tied to that transaction.
   5. Logs to `audit`.
 - Does not touch stock, and is not linked to any return. The two are independent (§6.2).
+- **Refusals:** `sale_not_confirmed`, `account_not_active`, `refund_exceeds_paid` and `overdraft` (all `Conflict`); `method_mismatch` (`ValidationFailed` on `method`); and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the account's `opening_date` or the sale `date`. `refund_exceeds_paid` covers both a refund above `net_paid` today and one above `net_paid` on any day from `date` to today. `overdraft` is the daily balance check of §2.4.7. Lock order: the period lock, then the `Sale` row, then the account row (§2.1, principle 7). The same `request_key` returns the refund that already exists (§2.4.6).
 
 **`void_payment(payment_id, reason, user)`**
 - **Permission:** `finance.void_payment`
@@ -1154,6 +1155,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Logs to `audit` (action `VOID`).
 - **Effect:** a voided payment stops counting toward `amount_paid`, so the outstanding balance goes back up. A voided refund stops counting toward `amount_refunded`, so `net_paid` goes back up. The account balance stays correct because the original and the reversal both remain in the ledger. Period reports count the original in its own period and the reversal in the period of the void (§7.4).
 - A mistaken payment is **voided, not refunded**. A refund would also lower revenue (§7.4), which would be wrong because the sale itself was not refunded.
+- **Refusals:** `already_voided`, `sale_not_confirmed` and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. Payments on an opening balance can be voided from step 19 on, when `Payment` gets its `opening_balance` link.
 
 **`record_expense(amount, account_id, category, user, date=None, batch_id=None, request_key=None)`**
 - **Permission:** `finance.add_expense`

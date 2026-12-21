@@ -4,6 +4,7 @@ Reading finance data (architecture doc §7.1, §7.2).
 Read-only: no transaction, no audit entry, no permission check.
 """
 
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 
@@ -76,3 +77,65 @@ def _posted_total(sale_id: int, payment_type: str) -> Decimal:
     return Payment.objects.filter(
         sale_id=sale_id, type=payment_type, status=Payment.Status.POSTED
     ).aggregate(total=Coalesce(Sum("amount"), _ZERO, output_field=_MONEY))["total"]
+
+
+def account_lowest_balance_since(account_id: int, since: date) -> Decimal:
+    """
+    The lowest the account balance reaches at the end of any day from `since`
+    to today (§2.4.7). Voided transactions and their reversals are left out, so
+    a mistake that was voided does not block the corrected entry.
+
+    Callers hold the account lock (acquire_account_lock) so the answer cannot
+    change before they write.
+    """
+    opening = (
+        FinancialAccount.objects.filter(pk=account_id)
+        .values_list("opening_balance", flat=True)
+        .first()
+    )
+    if opening is None:
+        raise NotFound("FinancialAccount", account_id)
+    live = FinancialTransaction.objects.filter(
+        account_id=account_id, reversal__isnull=True
+    ).exclude(type=FinancialTransaction.Type.REVERSAL)
+    events = [
+        (day, amount if direction == FinancialTransaction.Direction.IN else -amount)
+        for day, direction, amount in live.values_list("date", "direction", "amount")
+    ]
+    return _lowest_running_total(opening, events, since)
+
+
+def sale_lowest_net_paid_since(sale_id: int, since: date) -> Decimal:
+    """
+    The lowest net_paid (payments minus refunds) of the sale at the end of any
+    day from `since` to today (§7.3, record_refund). Voided rows are left out.
+    Each row counts on the date of its transaction.
+    """
+    rows = Payment.objects.filter(
+        sale_id=sale_id, status=Payment.Status.POSTED
+    ).values_list("financial_transaction__date", "type", "amount")
+    events = [
+        (day, amount if kind == Payment.Type.PAYMENT else -amount)
+        for day, kind, amount in rows
+    ]
+    return _lowest_running_total(_ZERO, events, since)
+
+
+def _lowest_running_total(
+    start: Decimal, events: list[tuple[date, Decimal]], since: date
+) -> Decimal:
+    """
+    Add up (date, signed amount) events day by day. The total at the end of
+    `since` counts every event on or before it. Then each later day-end is
+    checked, and the lowest day-end total is returned.
+    """
+    total = start + sum((a for d, a in events if d <= since), _ZERO)
+    lowest = total
+    by_day: dict[date, Decimal] = defaultdict(lambda: _ZERO)
+    for day, amount in events:
+        if day > since:
+            by_day[day] += amount
+    for day in sorted(by_day):
+        total += by_day[day]
+        lowest = min(lowest, total)
+    return lowest
