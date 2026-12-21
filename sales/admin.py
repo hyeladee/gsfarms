@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from common.admin import ReadOnlyAdmin
-from sales.models import Sale, SaleItem
+from sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
 
 
 @admin.register(Sale)
@@ -16,3 +16,16 @@ class SaleAdmin(ReadOnlyAdmin):
 class SaleItemAdmin(ReadOnlyAdmin):
     list_display = ("sale", "product", "batch", "quantity", "unit_price")
     list_select_related = ("sale", "product", "batch")
+
+
+@admin.register(SaleReturn)
+class SaleReturnAdmin(ReadOnlyAdmin):
+    list_display = ("pk", "sale", "date", "status", "reason")
+    list_filter = ("status",)
+    list_select_related = ("sale",)
+
+
+@admin.register(SaleReturnItem)
+class SaleReturnItemAdmin(ReadOnlyAdmin):
+    list_display = ("sale_return", "sale_item", "quantity")
+    list_select_related = ("sale_return", "sale_item")

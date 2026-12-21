@@ -10,8 +10,13 @@ from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 
-from common.models import CreatedAtModel, RequestKeyModel
-from common.validators import CODE_MAX_LENGTH, MAX_QTY, REASON_MAX_LENGTH
+from common.models import CreatedAtModel, LedgerModel, RequestKeyModel, VoidMarkerModel
+from common.validators import (
+    CODE_MAX_LENGTH,
+    MAX_QTY,
+    NOTES_MAX_LENGTH,
+    REASON_MAX_LENGTH,
+)
 
 
 class Sale(RequestKeyModel, CreatedAtModel):
@@ -109,3 +114,59 @@ class SaleItem(CreatedAtModel):
 
     def __str__(self):
         return f"{self.quantity} x {self.unit_price} (sale {self.sale_id})"
+
+
+class SaleReturn(VoidMarkerModel, RequestKeyModel):
+    """
+    One event of birds coming back from a customer (§6.1). Written by
+    sales.services.record_return. The only change ever made is void_return
+    marking it VOIDED, and a voided return counts for nothing.
+    """
+
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name="returns")
+    date = models.DateField()
+    reason = models.TextField(max_length=REASON_MAX_LENGTH)
+    notes = models.TextField(null=True, blank=True, max_length=NOTES_MAX_LENGTH)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_return", "Can record a return"),
+            ("void_return", "Can void a return"),
+        ]
+
+    def __str__(self):
+        return f"Return {self.pk} (sale {self.sale_id})"
+
+
+class SaleReturnItem(LedgerModel):
+    """
+    One line of a return. The birds go back to the batch of the sale item.
+    Never changed: the void marker on the SaleReturn covers its lines.
+    """
+
+    sale_return = models.ForeignKey(
+        SaleReturn, on_delete=models.PROTECT, related_name="items"
+    )
+    # Must belong to the return's sale. The service checks it.
+    sale_item = models.ForeignKey(
+        SaleItem, on_delete=models.PROTECT, related_name="return_items"
+    )
+    quantity = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1, quantity__lte=MAX_QTY),
+                name="sales_salereturnitem_quantity_range",
+            ),
+            models.UniqueConstraint(
+                fields=["sale_return", "sale_item"],
+                name="sales_salereturnitem_item_once",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.quantity} of sale item {self.sale_item_id}"

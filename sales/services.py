@@ -6,18 +6,50 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from audit.services import CONFIRM, CREATE, DELETE, UPDATE, field_changes, log_event
-from common.dates import clean_money_date
+from audit.services import (
+    CONFIRM,
+    CREATE,
+    DELETE,
+    UPDATE,
+    VOID,
+    field_changes,
+    log_event,
+)
+from common.dates import clean_farm_date, clean_money_date, today
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.request_keys import clean_request_key, run_once
-from common.validators import clean_choice, clean_money, clean_quantity
+from common.transactions import require_transaction
+from common.validators import (
+    NOTES_MAX_LENGTH,
+    clean_choice,
+    clean_money,
+    clean_quantity,
+    clean_reason,
+    clean_text,
+)
 from crm.selectors import customer_exists
-from farm.selectors import available_quantity, get_batch, get_product
-from farm.services import acquire_batch_lock, post_bird_movement
+from farm.selectors import (
+    available_quantity,
+    get_batch,
+    get_product,
+    return_quarantine_start,
+)
+from farm.services import (
+    acquire_batch_lock,
+    post_bird_movement,
+    start_quarantine,
+    void_quarantine,
+)
 from finance.services import acquire_period_lock
-from sales.models import Sale, SaleItem
-from sales.selectors import batch_ids, quantity_on_sale, subtotal, total
-from sales.shapes import DraftSaleChanges, SaleItemChanges
+from sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
+from sales.selectors import (
+    batch_ids,
+    quantity_on_sale,
+    returnable_quantity,
+    subtotal,
+    total,
+)
+from sales.shapes import DraftSaleChanges, ReturnLine, SaleInfo, SaleItemChanges
 from users.services import authorize
 
 # The only keys the update services accept (§1.3.3).
@@ -284,6 +316,160 @@ def confirm_sale(
     return sale
 
 
+def record_return(
+    sale_id: int,
+    items: list[ReturnLine],
+    date: datetime.date | None,
+    reason: str,
+    user,
+    notes: str | None = None,
+    request_key=None,
+) -> SaleReturn:
+    """
+    Record birds coming back from a customer (§6.3). They return to the batch
+    they were sold from and go straight into quarantine. No money moves.
+
+    Lock order (§2.1, principle 7): the Sale row, then the batches in
+    ascending id.
+    """
+    authorize(user, "sales.record_return")
+    sale_id = _clean_id(sale_id, "sale_id")
+    lines = _clean_return_lines(items)
+    why = clean_reason(reason, "reason")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH) or None
+    key = clean_request_key(request_key)
+
+    def work() -> SaleReturn:
+        sale = Sale.objects.select_for_update().filter(pk=sale_id).first()
+        if sale is None:
+            raise NotFound("Sale", sale_id)
+        if sale.status != Sale.Status.CONFIRMED:
+            raise Conflict(
+                "sale_not_confirmed", "Only a confirmed sale can have returns."
+            )
+        sold = []
+        for line in lines:
+            item = _get_item(sale.pk, line.sale_item_id)
+            left = returnable_quantity(item.pk)
+            if line.quantity > left:
+                raise Conflict(
+                    "return_exceeds_sold",
+                    f"Only {left} birds of this line can still be returned.",
+                )
+            sold.append((item, line.quantity))
+        day = clean_farm_date(date, not_before=sale.date)
+        for batch in sorted({item.batch_id for item, _ in sold}):
+            acquire_batch_lock(batch)
+        record = SaleReturn.objects.create(
+            sale=sale,
+            date=day,
+            reason=why,
+            notes=text,
+            created_by=user,
+            request_key=key,
+        )
+        for item, quantity in sold:
+            returned = SaleReturnItem.objects.create(
+                sale_return=record, sale_item=item, quantity=quantity
+            )
+            # The birds are live stock again first, then held in quarantine,
+            # so available stock never passes through a negative figure.
+            post_bird_movement(
+                item.batch_id, quantity, "RETURN", returned.pk, day, user
+            )
+            start_quarantine(
+                item.batch_id,
+                quantity,
+                f"Returned: sale {sale.sale_number}",
+                returned.pk,
+                day,
+                user,
+            )
+        log_event(
+            user,
+            CREATE,
+            record,
+            {
+                "sale_id": sale.pk,
+                "date": day.isoformat(),
+                "reason": why,
+                "notes": text,
+                "items": [
+                    {"sale_item_id": item.pk, "quantity": quantity}
+                    for item, quantity in sold
+                ],
+            },
+        )
+        return record
+
+    return run_once(SaleReturn, request_key, work)
+
+
+def void_return(return_id: int, reason: str, user) -> SaleReturn:
+    """
+    Void a return recorded by mistake (§6.3): its birds leave stock and
+    quarantine again, and returnable quantity is restored. Refused once any of
+    them has been released or has died. Needs no request_key: a second void is
+    already refused.
+
+    Step 17 adds one more refusal here: a POSTED sale adjustment linked to the
+    return.
+    """
+    authorize(user, "sales.void_return")
+    return_id = _clean_id(return_id, "return_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        found = SaleReturn.objects.filter(pk=return_id).first()
+        if found is None:
+            raise NotFound("Sale return", return_id)
+        # The Sale lock first, then read the return again: it may have been
+        # voided while we waited.
+        acquire_sale_lock(found.sale_id)
+        record = SaleReturn.objects.select_for_update().get(pk=return_id)
+        if record.status != SaleReturn.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        lines = list(record.items.select_related("sale_item").order_by("pk"))
+        for batch in sorted({line.sale_item.batch_id for line in lines}):
+            acquire_batch_lock(batch)
+        for line in lines:
+            # Refuses (quarantine_touched) if any bird has left, which rolls
+            # back the lines already done.
+            void_quarantine(return_quarantine_start(line.pk), line.pk, user)
+            post_bird_movement(
+                line.sale_item.batch_id,
+                -line.quantity,
+                "RETURN_REVERSAL",
+                line.pk,
+                today(),
+                user,
+            )
+        record.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            record,
+            {"status": {"from": "POSTED", "to": "VOIDED"}, "void_reason": why},
+        )
+    return record
+
+
+def acquire_sale_lock(sale_id: int) -> SaleInfo:
+    """
+    Lock the Sale row until the caller's transaction ends, so no other request
+    can change the sale's payments, refunds or status between a check and a
+    write (§2.1, principle 7). Internal: no permission check. Used by the
+    money services of finance, after the period lock and before any account
+    lock.
+    """
+    require_transaction()
+    sale = Sale.objects.select_for_update().filter(pk=sale_id).first()
+    if sale is None:
+        raise NotFound("Sale", sale_id)
+    return SaleInfo(
+        id=sale.pk, customer_id=sale.customer_id, status=sale.status, date=sale.date
+    )
+
+
 def _require_batch(batch_id: int):
     batch = get_batch(batch_id)
     if batch is None:
@@ -352,6 +538,30 @@ def _clean_item_changes(changes: SaleItemChanges) -> dict[str, object]:
         else:
             cleaned[name] = clean_money(value, name, allow_zero=True)
     return cleaned
+
+
+def _clean_return_lines(items: list[ReturnLine]) -> list[ReturnLine]:
+    if not isinstance(items, (list, tuple)):
+        raise ValidationFailed("invalid_type", "Give a list of lines.", "items")
+    if not items:
+        raise ValidationFailed("no_items", "A return needs at least one line.", "items")
+    lines = []
+    for line in items:
+        if not isinstance(line, ReturnLine):
+            raise ValidationFailed("invalid_type", "Give a list of lines.", "items")
+        lines.append(
+            ReturnLine(
+                sale_item_id=_clean_id(line.sale_item_id, "sale_item_id"),
+                quantity=clean_quantity(line.quantity, "quantity"),
+            )
+        )
+    # Two lines for one item could each pass alone and together return more
+    # than was sold.
+    if len({line.sale_item_id for line in lines}) != len(lines):
+        raise ValidationFailed(
+            "duplicate_item", "List each sale line only once.", "items"
+        )
+    return lines
 
 
 def _clean_id(value: int, field: str) -> int:

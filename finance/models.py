@@ -2,8 +2,55 @@
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Lower
 
-from common.models import LedgerModel
+from common.models import CreatedAtModel, LedgerModel, RequestKeyModel, VoidMarkerModel
+from common.validators import MONEY_DECIMAL_PLACES, MONEY_MAX_DIGITS, NAME_MAX_LENGTH
+
+
+class FinancialAccount(CreatedAtModel):
+    """
+    A place the business keeps money: cash, a bank account or a POS terminal
+    (§7.1). Not a ledger: its name, opening figures and is_active can change,
+    but only through the account services, and every change is audited.
+    """
+
+    class Type(models.TextChoices):
+        CASH = "CASH", "Cash"
+        BANK = "BANK", "Bank"
+        POS = "POS", "POS"
+
+    name = models.CharField(max_length=NAME_MAX_LENGTH)
+    # Never changes after the account is created.
+    type = models.CharField(max_length=4, choices=Type.choices)
+    # The balance at the start of opening_date. The service gives opening_date
+    # its default (today); it is not a database default, which cannot follow
+    # the business time zone.
+    opening_balance = models.DecimalField(
+        max_digits=MONEY_MAX_DIGITS,
+        decimal_places=MONEY_DECIMAL_PLACES,
+        default=0,
+    )
+    opening_date = models.DateField()
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"), name="finance_financialaccount_name_ci_unique"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(name=""),
+                name="finance_financialaccount_name_not_blank",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(opening_balance__gte=0),
+                name="finance_financialaccount_opening_balance_not_negative",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
 
 
 class PeriodLock(LedgerModel):
@@ -31,3 +78,127 @@ class PeriodLock(LedgerModel):
 
     def __str__(self):
         return f"Locked until {self.locked_until}"
+
+
+class FinancialTransaction(LedgerModel):
+    """
+    The cash-movement ledger (§7.1): every event that changes an account's
+    balance is one row here. Append-only: a mistake is cancelled by a REVERSAL
+    row, never by editing this one. Rows are written only by finance services.
+    """
+
+    class Direction(models.TextChoices):
+        IN = "IN", "In"
+        OUT = "OUT", "Out"
+
+    class Type(models.TextChoices):
+        CUSTOMER_PAYMENT = "CUSTOMER_PAYMENT", "Customer payment"
+        CUSTOMER_REFUND = "CUSTOMER_REFUND", "Customer refund"
+        EXPENSE = "EXPENSE", "Expense"
+        TRANSFER = "TRANSFER", "Transfer"
+        REVERSAL = "REVERSAL", "Reversal"
+
+    account = models.ForeignKey(
+        FinancialAccount, on_delete=models.PROTECT, related_name="transactions"
+    )
+    direction = models.CharField(max_length=3, choices=Direction.choices)
+    amount = models.DecimalField(
+        max_digits=MONEY_MAX_DIGITS, decimal_places=MONEY_DECIMAL_PLACES
+    )
+    # When the money moved: typed by the user for the money services (§2.4.2),
+    # always today for a REVERSAL.
+    date = models.DateField()
+    type = models.CharField(max_length=16, choices=Type.choices)
+    # The transaction this one cancels. Set only on a REVERSAL, and an original
+    # can be reversed only once (the one-to-one field is unique).
+    reverses = models.OneToOneField(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    reference = models.CharField(max_length=NAME_MAX_LENGTH, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        indexes = [models.Index(fields=["account", "date"], name="finance_tx_account_date")]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="finance_financialtransaction_amount_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(type="REVERSAL", reverses__isnull=False)
+                    | (~models.Q(type="REVERSAL") & models.Q(reverses__isnull=True))
+                ),
+                name="finance_financialtransaction_reverses_only_reversal",
+            ),
+            # Direction and type go together (§7.1). A REVERSAL takes the
+            # opposite direction of its original, which a row rule cannot see;
+            # the void services and check_integrity cover that.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(type="CUSTOMER_PAYMENT", direction="IN")
+                    | models.Q(type__in=["CUSTOMER_REFUND", "EXPENSE"], direction="OUT")
+                    | models.Q(type__in=["TRANSFER", "REVERSAL"])
+                ),
+                name="finance_financialtransaction_direction_matches_type",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.direction} {self.amount} on account {self.account_id} ({self.date})"
+
+
+class Payment(RequestKeyModel, VoidMarkerModel):
+    """
+    Money received from a customer, or paid back to one (§7.1). `type` says
+    which. Written by record_customer_payment() and record_refund(); the only change ever allowed is being voided.
+    """
+
+    class Type(models.TextChoices):
+        PAYMENT = "PAYMENT", "Payment"
+        REFUND = "REFUND", "Refund"
+
+    # A text reference, so finance never imports sales.models (§1.2). Step 19
+    # makes it optional and adds opening_balance beside it, with the rule that
+    # exactly one of the two is set.
+    sale = models.ForeignKey(
+        "sales.Sale", on_delete=models.PROTECT, related_name="payments"
+    )
+    type = models.CharField(max_length=7, choices=Type.choices)
+    financial_transaction = models.OneToOneField(
+        FinancialTransaction, on_delete=models.PROTECT, related_name="payment"
+    )
+    # Always above 0, for both types. A refund is a REFUND row with a positive
+    # amount, never a negative number.
+    amount = models.DecimalField(
+        max_digits=MONEY_MAX_DIGITS, decimal_places=MONEY_DECIMAL_PLACES
+    )
+    # Must equal the type of the account used.
+    method = models.CharField(max_length=4, choices=FinancialAccount.Type.choices)
+    notes = models.TextField(blank=True, default="")
+    # Who recorded it (for a refund, who paid it out).
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_refund", "Can pay money back to a customer"),
+            ("void_payment", "Can void a payment or a refund"),
+        ]
+        constraints = VoidMarkerModel.Meta.constraints + [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="finance_payment_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.type} {self.amount} on sale {self.sale_id}"
