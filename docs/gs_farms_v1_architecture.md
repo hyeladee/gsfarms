@@ -257,6 +257,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
+  - `SaleReturnItem`: `quantity` from `1` to `MAX_QTY`; a sale item appears only once in a return. Its rows refuse every change and delete; the void marker on the `SaleReturn` covers them.
   - Unique (ignoring case): `sku` (when given), batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **One database engine.** PostgreSQL is used everywhere, including development and tests. SQLite silently ignores row locks (`select_for_update`, principle 7), stores decimals as floating-point numbers, and treats some database rules differently, so passing tests on it would prove nothing about the locking and money rules.
 - **A direct write that skips a service is a defect**, found by code review and by the integrity check, never something to work around.
@@ -942,6 +943,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 - **Why quarantine:** returned birds may be damaged or carry disease. They come back as live stock, but they are not sellable until a Farm Manager releases them, or they are recorded as died, using the normal quarantine services (`release_quarantine`, `record_mortality` from quarantine).
 - Moves no money. Whether the customer gets a refund is a separate step (`finance.record_refund`).
 - Birds that died on the way or at the customer's never come back, so there is no return for them. Their stock was already deducted at the sale, so only a refund (if agreed) is recorded.
+- **Refusals:** `sale_not_confirmed` and `return_exceeds_sold` (both `Conflict`); `no_items` and `duplicate_item` (`ValidationFailed` on `items`); the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, all on `date`); `NotFound` for a sale, or a sale item that is not on this sale. No lock date applies.
 
 **`void_return(return_id, reason, user)`**
 - **Permission:** `sales.void_return`
@@ -954,6 +956,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   4. Marks the `SaleReturn` as `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   5. Logs to `audit` (action `VOID`).
 - **Effect:** `live_quantity` and `quarantined_quantity` both drop by the returned quantity, so `available_quantity` does not change. `returnable_quantity` is restored. If nothing else blocks it, the sale can be cancelled again.
+- **Refusals:** `already_voided` and `quarantine_touched` (both `Conflict`), and `ValidationFailed` on `reason`. The refusal for a linked adjustment arrives with step 17.
 
 **`record_sale_adjustment(sale_id, amount, reason, notes, user, sale_return_id=None, request_key=None)`**
 - **Permission:** `sales.record_adjustment`
@@ -1391,7 +1394,7 @@ The system is correct when this sequence works end-to-end, across every app boun
 25. Try a return that lists the same sale item twice (`sales.record_return`). **Refused**, even if each line alone would be allowed.
 26. Create a second batch of 100 birds and quarantine 10 there. Try to record a mortality on the first batch from that quarantine incident. **Refused**, because the incident belongs to another batch.
 27. Record a mortality of 50 on the first batch by mistake (`farm.record_mortality`). [live 851, available 831] Then void it (`farm.void_mortality`). [live 901, available 881. The record stays, marked `VOIDED`, and `mortality_rate` ignores it]
-28. Try an expense of ₦500,000 (`finance.record_expense`). **Refused**, because the account holds only ₦185,000. Try a transfer from an account to itself. **Refused.**
+28. Try an expense of ₦500,000 (`finance.record_expense`). **Refused**, because the account holds only ₦185,000. Try a refund of ₦1,000 from the cash account (`finance.record_refund`). **Refused**, because that account holds ₦0, although the customer has paid far more than that. Try a transfer from an account to itself. **Refused.**
 29. Confirm a second sale of 5 birds, then cancel it with a reason on the next day (`sales.cancel_sale`). [live 901, available 881. The sale shows no balance owed. In revenue reports the sale counts in the period of its confirmation, which does not change, and the cancellation counts, as a deduction of ₦22,500, in the period of the cancellation]
 30. Send the same payment of ₦10,000 twice with the same `request_key` (`finance.record_customer_payment`). [only one payment exists, and only one audit entry]
 31. Try to add a sale item from a batch that is not `ACTIVE` (`sales.add_sale_item`). **Refused.** Try to add more birds than the batch has available, in one line, or in two lines of the same batch that are too many together. **Refused.** Try to change a line's quantity to more than the available stock (`sales.update_sale_item`), even when the change lowers it. **Refused.** A price-only change is allowed.

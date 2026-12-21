@@ -25,3 +25,11 @@ class SaleInfo:
     customer_id: int
     status: str  # DRAFT, CONFIRMED or CANCELLED
     date: datetime.date | None  # empty until the sale is confirmed
+
+
+@dataclass(frozen=True)
+class ReturnLine:
+    """Birds coming back from one line of a sale (input of record_return)."""
+
+    sale_item_id: int
+    quantity: int
