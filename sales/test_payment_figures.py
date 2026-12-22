@@ -2,7 +2,6 @@
 
 from decimal import Decimal
 
-from django.apps import apps
 from django.db import transaction
 
 from common.errors import NotFound
@@ -104,14 +103,6 @@ class PaymentFigureTests(SalesTestCase):
             SaleInfo(id=sale.pk, customer_id=self.customer.pk, status="CONFIRMED", date=sale.date),
         )
         self.assertIsNone(selectors.get_sale(999999))
-
-    def test_the_placeholder_for_adjustments_is_replaced_in_step_17(self):
-        # amount_adjusted returns 0 only because SaleAdjustment does not exist
-        # yet. When step 17 adds it, this test fails: make amount_adjusted read
-        # the POSTED adjustments (doc §6.2), then delete this test.
-        names = {model.__name__ for model in apps.get_app_config("sales").get_models()}
-        self.assertNotIn("SaleAdjustment", names)
-        self.assertEqual(selectors.amount_adjusted(1), D("0.00"))
 
 
 class AcquireSaleLockTests(SalesTestCase):

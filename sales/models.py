@@ -170,3 +170,56 @@ class SaleReturnItem(LedgerModel):
 
     def __str__(self):
         return f"{self.quantity} of sale item {self.sale_item_id}"
+
+
+class SaleAdjustment(VoidMarkerModel, RequestKeyModel):
+    """
+    Lowers what a customer owes on a sale, with no money moving and no birds
+    (§6.1). Written by sales.services.record_sale_adjustment. The only change
+    ever made is void_sale_adjustment marking it VOIDED.
+    """
+
+    class Reason(models.TextChoices):
+        RETURNED_BIRDS = "RETURNED_BIRDS", "Returned birds"
+        DAMAGE_WAIVED = "DAMAGE_WAIVED", "Damage waived"
+        DISCOUNT = "DISCOUNT", "Discount"
+        OTHER = "OTHER", "Other"
+
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name="adjustments")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reason = models.CharField(max_length=14, choices=Reason.choices)
+    # The return this is for. Must be a POSTED return of the same sale; the
+    # service checks that.
+    sale_return = models.ForeignKey(
+        SaleReturn,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="adjustments",
+    )
+    notes = models.TextField(max_length=NOTES_MAX_LENGTH)
+    # Set by the system (today), never typed in.
+    date = models.DateField()
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_adjustment", "Can record a sale adjustment"),
+            ("void_adjustment", "Can void a sale adjustment"),
+        ]
+        constraints = VoidMarkerModel.Meta.constraints + [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="sales_saleadjustment_amount_positive",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(reason="RETURNED_BIRDS")
+                | models.Q(sale_return__isnull=False),
+                name="sales_saleadjustment_returned_birds_has_return",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Adjustment {self.pk} of {self.amount} (sale {self.sale_id})"

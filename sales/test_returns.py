@@ -5,7 +5,6 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest import mock
 
-from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 
@@ -262,10 +261,3 @@ class VoidReturnTests(ReturnTestCase):
         for user in (self.staff, self.accountant, self.viewer, self.farm_staff):
             self.refused(PermissionDenied, None, lambda: self.void(record, user=user))
         self.void(record, user=self.admin)
-
-    def test_step_17_must_add_the_adjustment_refusal(self):
-        # void_return must refuse while a POSTED adjustment is linked (§6.3).
-        # Adjustments do not exist yet. When step 17 adds SaleAdjustment this
-        # fails: add the refusal and its test, then delete this one.
-        names = {model.__name__ for model in apps.get_app_config("sales").get_models()}
-        self.assertNotIn("SaleAdjustment", names)

@@ -40,11 +40,13 @@ _VIEW_SALES = frozenset(
         "sales.view_saleitem",
         "sales.view_salereturn",
         "sales.view_salereturnitem",
+        "sales.view_saleadjustment",
     }
 )
 _EDIT_SALES = frozenset({"sales.add_sale", "sales.change_sale"}) | _VIEW_SALES
 _CONFIRM_SALES = frozenset({"sales.confirm_sale"}) | _EDIT_SALES
 _MANAGE_RETURNS = frozenset({"sales.record_return", "sales.void_return"})
+_MANAGE_ADJUSTMENTS = frozenset({"sales.record_adjustment", "sales.void_adjustment"})
 
 _VIEW_LOCK = frozenset({"finance.view_periodlock"})
 _SET_LOCK = frozenset({"finance.set_lock_date"}) | _VIEW_LOCK
@@ -72,6 +74,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _MANAGE_QUARANTINE
     | _CONFIRM_SALES
     | _MANAGE_RETURNS
+    | _MANAGE_ADJUSTMENTS
     | _SET_LOCK
     | _EDIT_ACCOUNTS
     | _RECORD_PAYMENTS
@@ -92,6 +95,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     SALES_MANAGER: _EDIT_CUSTOMERS
     | _CONFIRM_SALES
     | _MANAGE_RETURNS
+    | _MANAGE_ADJUSTMENTS
     | _VIEW_PRODUCTS
     | _VIEW_BATCHES
     | _RECORD_PAYMENTS

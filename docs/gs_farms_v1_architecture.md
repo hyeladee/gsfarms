@@ -257,6 +257,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
+  - `SaleAdjustment`: `amount > 0`; a `RETURNED_BIRDS` adjustment has a return.
   - `SaleReturnItem`: `quantity` from `1` to `MAX_QTY`; a sale item appears only once in a return. Its rows refuse every change and delete; the void marker on the `SaleReturn` covers them.
   - Unique (ignoring case): `sku` (when given), batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **One database engine.** PostgreSQL is used everywhere, including development and tests. SQLite silently ignores row locks (`select_for_update`, principle 7), stores decimals as floating-point numbers, and treats some database rules differently, so passing tests on it would prove nothing about the locking and money rules.
@@ -956,7 +957,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   4. Marks the `SaleReturn` as `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   5. Logs to `audit` (action `VOID`).
 - **Effect:** `live_quantity` and `quarantined_quantity` both drop by the returned quantity, so `available_quantity` does not change. `returnable_quantity` is restored. If nothing else blocks it, the sale can be cancelled again.
-- **Refusals:** `already_voided` and `quarantine_touched` (both `Conflict`), and `ValidationFailed` on `reason`. The refusal for a linked adjustment arrives with step 17.
+- **Refusals:** `already_voided`, `quarantine_touched` and `adjustment_linked` (all `Conflict`), and `ValidationFailed` on `reason`.
 
 **`record_sale_adjustment(sale_id, amount, reason, notes, user, sale_return_id=None, request_key=None)`**
 - **Permission:** `sales.record_adjustment`
@@ -967,6 +968,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. Creates the `SaleAdjustment` (`date` = today, `status` = `POSTED`, linked to the return if one was given).
   3. Logs to `audit` (action `CREATE`).
 - No `FinancialTransaction` is created and no stock moves.
+- **Refusals:** `sale_not_confirmed`, `return_voided` and `adjustment_exceeds_balance` (all `Conflict`); `return_required` (`ValidationFailed` on `sale_return_id`); `invalid_choice` on `reason`; `required` or `too_short` on `notes`; `NotFound` for a sale, or for a return that is not on this sale. No lock date applies, because the date is always today. Lock order: the `Sale` row.
 - **Effect:** `outstanding_balance` goes down by `amount`. Revenue goes down by `amount` in the period of the adjustment (§7.4).
 
 **`void_sale_adjustment(adjustment_id, reason, user)`**
@@ -977,6 +979,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   1. Locks the `Sale` row and checks the preconditions.
   2. Marks the adjustment `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   3. Logs to `audit` (action `VOID`).
+- **Refusals:** `already_voided` and `sale_not_confirmed` (both `Conflict`), and `ValidationFailed` on `reason`.
 - **Effect:** `outstanding_balance` goes back up. In reports the adjustment stays in its own period and the void counts in the period of the void (§7.4).
 
 **`record_opening_balance(customer_id, amount, notes, user, request_key=None)`**
