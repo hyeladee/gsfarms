@@ -21,6 +21,7 @@ from common.request_keys import clean_request_key, run_once
 from common.transactions import require_transaction
 from common.validators import (
     NOTES_MAX_LENGTH,
+    REASON_MIN_LENGTH,
     clean_choice,
     clean_money,
     clean_quantity,
@@ -41,9 +42,16 @@ from farm.services import (
     void_quarantine,
 )
 from finance.services import acquire_period_lock
-from sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
+from sales.models import (
+    Sale,
+    SaleAdjustment,
+    SaleItem,
+    SaleReturn,
+    SaleReturnItem,
+)
 from sales.selectors import (
     batch_ids,
+    outstanding_balance,
     quantity_on_sale,
     returnable_quantity,
     subtotal,
@@ -412,8 +420,8 @@ def void_return(return_id: int, reason: str, user) -> SaleReturn:
     them has been released or has died. Needs no request_key: a second void is
     already refused.
 
-    Step 17 adds one more refusal here: a POSTED sale adjustment linked to the
-    return.
+    Also refused while a POSTED sale adjustment is linked to the return: void
+    the adjustment first.
     """
     authorize(user, "sales.void_return")
     return_id = _clean_id(return_id, "return_id")
@@ -428,6 +436,13 @@ def void_return(return_id: int, reason: str, user) -> SaleReturn:
         record = SaleReturn.objects.select_for_update().get(pk=return_id)
         if record.status != SaleReturn.Status.POSTED:
             raise Conflict("already_voided", "This record is already voided.")
+        # record_sale_adjustment takes the same Sale lock, so none can be
+        # linked between this check and the void.
+        if record.adjustments.filter(status=SaleAdjustment.Status.POSTED).exists():
+            raise Conflict(
+                "adjustment_linked",
+                "Void the adjustment linked to this return first.",
+            )
         lines = list(record.items.select_related("sale_item").order_by("pk"))
         for batch in sorted({line.sale_item.batch_id for line in lines}):
             acquire_batch_lock(batch)
@@ -442,6 +457,120 @@ def void_return(return_id: int, reason: str, user) -> SaleReturn:
                 line.pk,
                 today(),
                 user,
+            )
+        record.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            record,
+            {"status": {"from": "POSTED", "to": "VOIDED"}, "void_reason": why},
+        )
+    return record
+
+
+def record_sale_adjustment(
+    sale_id: int,
+    amount: Decimal,
+    reason: str,
+    notes: str,
+    user,
+    sale_return_id: int | None = None,
+    request_key=None,
+) -> SaleAdjustment:
+    """
+    Lower what a customer owes (§6.3). No money moves and no birds move. It is
+    dated today, and can never take the balance below zero.
+    """
+    authorize(user, "sales.record_adjustment")
+    sale_id = _clean_id(sale_id, "sale_id")
+    value = clean_money(amount, "amount")
+    why = clean_choice(reason, SaleAdjustment.Reason.values, "reason")
+    text = clean_text(
+        notes,
+        "notes",
+        max_length=NOTES_MAX_LENGTH,
+        required=True,
+        min_length=REASON_MIN_LENGTH,
+    )
+    return_id = (
+        None if sale_return_id is None else _clean_id(sale_return_id, "sale_return_id")
+    )
+    if why == SaleAdjustment.Reason.RETURNED_BIRDS and return_id is None:
+        raise ValidationFailed(
+            "return_required", "Choose the return this is for.", "sale_return_id"
+        )
+    key = clean_request_key(request_key)
+
+    def work() -> SaleAdjustment:
+        sale = Sale.objects.select_for_update().filter(pk=sale_id).first()
+        if sale is None:
+            raise NotFound("Sale", sale_id)
+        if sale.status != Sale.Status.CONFIRMED:
+            raise Conflict(
+                "sale_not_confirmed", "Only a confirmed sale can be adjusted."
+            )
+        if return_id is not None:
+            linked = SaleReturn.objects.filter(pk=return_id, sale_id=sale.pk).first()
+            if linked is None:
+                raise NotFound("Sale return", return_id)
+            if linked.status != SaleReturn.Status.POSTED:
+                raise Conflict("return_voided", "That return has been voided.")
+        owed = outstanding_balance(sale.pk)
+        if value > owed:
+            raise Conflict(
+                "adjustment_exceeds_balance",
+                f"The customer owes {owed:.2f} on this sale.",
+            )
+        record = SaleAdjustment.objects.create(
+            sale=sale,
+            amount=value,
+            reason=why,
+            sale_return_id=return_id,
+            notes=text,
+            date=today(),
+            created_by=user,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            record,
+            {
+                "sale_id": sale.pk,
+                "amount": f"{value:.2f}",
+                "reason": why,
+                "sale_return_id": return_id,
+                "notes": text,
+                "date": record.date.isoformat(),
+            },
+        )
+        return record
+
+    return run_once(SaleAdjustment, request_key, work)
+
+
+def void_sale_adjustment(adjustment_id: int, reason: str, user) -> SaleAdjustment:
+    """
+    Void an adjustment recorded by mistake (§6.3). The amount is owed again.
+    Needs no request_key: a second void is already refused.
+    """
+    authorize(user, "sales.void_adjustment")
+    adjustment_id = _clean_id(adjustment_id, "adjustment_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        found = SaleAdjustment.objects.filter(pk=adjustment_id).first()
+        if found is None:
+            raise NotFound("Sale adjustment", adjustment_id)
+        # The Sale lock first, then read the row again: it may have been voided
+        # while we waited.
+        sale = acquire_sale_lock(found.sale_id)
+        record = SaleAdjustment.objects.select_for_update().get(pk=adjustment_id)
+        if record.status != SaleAdjustment.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        if sale.status != Sale.Status.CONFIRMED:
+            raise Conflict(
+                "sale_not_confirmed",
+                "Only adjustments on a confirmed sale can be voided.",
             )
         record.mark_voided(user=user, reason=why)
         log_event(

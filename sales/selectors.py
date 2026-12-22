@@ -11,7 +11,13 @@ from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.db.models.functions import Coalesce
 
 from finance.selectors import sale_amount_paid, sale_amount_refunded
-from sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
+from sales.models import (
+    Sale,
+    SaleAdjustment,
+    SaleItem,
+    SaleReturn,
+    SaleReturnItem,
+)
 from sales.shapes import SaleInfo
 
 _MONEY = DecimalField(max_digits=20, decimal_places=2)
@@ -117,14 +123,12 @@ def amount_refunded(sale_id: int) -> Decimal:
 
 
 def amount_adjusted(sale_id: int) -> Decimal:
-    """
-    What POSTED adjustments have taken off the sale (§6.2).
-
-    PLACEHOLDER until step 17, when SaleAdjustment exists: no sale can have an
-    adjustment yet. A guard test in sales/test_payment_figures.py fails the
-    moment that model exists, so this cannot be forgotten.
-    """
-    return Decimal("0.00")
+    """What POSTED adjustments have taken off the sale (§6.2)."""
+    return SaleAdjustment.objects.filter(
+        sale_id=sale_id, status=SaleAdjustment.Status.POSTED
+    ).aggregate(
+        total=Coalesce(Sum("amount"), Decimal("0.00"), output_field=_MONEY)
+    )["total"]
 
 
 def outstanding_balance(sale_id: int) -> Decimal:
