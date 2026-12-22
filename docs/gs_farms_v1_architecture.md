@@ -929,6 +929,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. If the sale was `CONFIRMED`: acquires the batch locks (ascending batch id) and posts a positive `SALE_REVERSAL` movement per item through `farm.services.post_bird_movement()` (`reference_id` = the `SaleItem`, `date` = today). The original `SALE` movements are never edited.
   3. Sets `status = CANCELLED`, `cancelled_at` = now, `cancelled_by` and `cancel_reason`.
   4. Logs to `audit` (action `CANCEL`).
+- **Refusals:** `already_cancelled`, `sale_has_payments`, `sale_has_returns` and `sale_has_adjustments` (all `Conflict`), and `ValidationFailed` on `reason`; `NotFound` for the sale. A draft is never refused for money, returns or adjustments. It takes no typed date, so it takes no period lock. Lock order: the `Sale` row, then the batches in ascending id.
 - **Dated like a void.** The sale keeps counting in revenue for the period it was confirmed, and the cancellation takes its value out in the period it happened (§7.4). A locked period never changes.
 
 **`record_return(sale_id, items, date, reason, user, notes=None, request_key=None)`**

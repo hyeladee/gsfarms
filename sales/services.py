@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from audit.services import (
+    CANCEL,
     CONFIRM,
     CREATE,
     DELETE,
@@ -50,6 +51,8 @@ from sales.models import (
     SaleReturnItem,
 )
 from sales.selectors import (
+    amount_paid,
+    amount_refunded,
     batch_ids,
     outstanding_balance,
     quantity_on_sale,
@@ -320,6 +323,70 @@ def confirm_sale(
                 "total": f"{total(sale.pk):.2f}",
                 "items": len(items),
             },
+        )
+    return sale
+
+
+def cancel_sale(sale_id: int, reason: str, user) -> Sale:
+    """
+    Cancel a sale that never really happened (§6.3). A draft can always be
+    cancelled. A confirmed sale can be cancelled only when nothing is left
+    paid, and no return or adjustment is posted: void or refund those first.
+    The birds go back to stock through one SALE_REVERSAL per line, dated today.
+    Needs no request_key: a second cancel is already refused.
+
+    Lock order (§2.1, principle 7): the Sale row, then the batches in
+    ascending id.
+    """
+    authorize(user, "sales.cancel_sale")
+    sale_id = _clean_id(sale_id, "sale_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        sale = Sale.objects.select_for_update().filter(pk=sale_id).first()
+        if sale is None:
+            raise NotFound("Sale", sale_id)
+        if sale.status == Sale.Status.CANCELLED:
+            raise Conflict("already_cancelled", "This sale is already cancelled.")
+        was = sale.status
+        if was == Sale.Status.CONFIRMED:
+            if amount_paid(sale.pk) - amount_refunded(sale.pk) != 0:
+                raise Conflict(
+                    "sale_has_payments",
+                    "Money has been paid on this sale. Refund it first.",
+                )
+            if SaleReturn.objects.filter(
+                sale=sale, status=SaleReturn.Status.POSTED
+            ).exists():
+                raise Conflict(
+                    "sale_has_returns",
+                    "Birds were returned on this sale. Void the return first.",
+                )
+            if SaleAdjustment.objects.filter(
+                sale=sale, status=SaleAdjustment.Status.POSTED
+            ).exists():
+                raise Conflict(
+                    "sale_has_adjustments",
+                    "This sale has an adjustment. Void it first.",
+                )
+            items = list(SaleItem.objects.filter(sale=sale).order_by("pk"))
+            for batch in batch_ids(sale.pk):
+                acquire_batch_lock(batch)
+            for item in items:
+                post_bird_movement(
+                    item.batch_id, item.quantity, "SALE_REVERSAL", item.pk, today(), user
+                )
+        sale.status = Sale.Status.CANCELLED
+        sale.cancelled_at = timezone.now()
+        sale.cancelled_by = user
+        sale.cancel_reason = why
+        sale.save(
+            update_fields=["status", "cancelled_at", "cancelled_by", "cancel_reason"]
+        )
+        log_event(
+            user,
+            CANCEL,
+            sale,
+            {"status": [was, Sale.Status.CANCELLED], "cancel_reason": why},
         )
     return sale
 
