@@ -226,3 +226,45 @@ class SaleAdjustment(VoidMarkerModel, RequestKeyModel):
 
     def __str__(self):
         return f"Adjustment {self.pk} of {self.amount} (sale {self.sale_id})"
+
+
+class CustomerOpeningBalance(VoidMarkerModel, RequestKeyModel):
+    """
+    What a customer already owed on the day of the move from Excel (§6.1): one
+    amount, with no birds and no sale, and never revenue. Written by
+    sales.services.record_opening_balance. The only change ever made is
+    void_opening_balance marking it VOIDED.
+    """
+
+    customer = models.ForeignKey(
+        "crm.Customer", on_delete=models.PROTECT, related_name="opening_balances"
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    # Set by the system (today), never typed in.
+    date = models.DateField()
+    notes = models.TextField(max_length=NOTES_MAX_LENGTH)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("record_opening_balance", "Can record a customer opening balance"),
+            ("void_opening_balance", "Can void a customer opening balance"),
+        ]
+        constraints = VoidMarkerModel.Meta.constraints + [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="sales_customeropeningbalance_amount_positive",
+            ),
+            # One live opening balance per customer, so it cannot grow into a
+            # second way of selling on credit. A voided one does not count.
+            models.UniqueConstraint(
+                fields=["customer"],
+                condition=models.Q(status="POSTED"),
+                name="sales_customeropeningbalance_one_posted",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Opening balance {self.pk} of {self.amount} (customer {self.customer_id})"

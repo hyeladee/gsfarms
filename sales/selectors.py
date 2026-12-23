@@ -10,15 +10,20 @@ from decimal import Decimal
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.db.models.functions import Coalesce
 
-from finance.selectors import sale_amount_paid, sale_amount_refunded
+from finance.selectors import (
+    opening_balance_amount_paid,
+    sale_amount_paid,
+    sale_amount_refunded,
+)
 from sales.models import (
+    CustomerOpeningBalance,
     Sale,
     SaleAdjustment,
     SaleItem,
     SaleReturn,
     SaleReturnItem,
 )
-from sales.shapes import SaleInfo
+from sales.shapes import OpeningBalanceInfo, SaleInfo
 
 _MONEY = DecimalField(max_digits=20, decimal_places=2)
 
@@ -154,3 +159,51 @@ def payment_status(sale_id: int) -> str:
     if owed > 0:
         return "PARTIAL" if paid > 0 else "UNPAID"
     return "PAID" if paid > 0 else "CLEARED"
+
+
+def get_opening_balance(opening_balance_id: int) -> OpeningBalanceInfo | None:
+    """An opening balance's facts for other apps, or None if there is none."""
+    found = CustomerOpeningBalance.objects.filter(pk=opening_balance_id).first()
+    if found is None:
+        return None
+    return OpeningBalanceInfo(
+        id=found.pk,
+        customer_id=found.customer_id,
+        status=found.status,
+        date=found.date,
+    )
+
+
+def opening_balance_paid(opening_balance_id: int) -> Decimal:
+    """Money received toward the opening balance, POSTED payments only (§6.2)."""
+    return opening_balance_amount_paid(opening_balance_id)
+
+
+def opening_balance_outstanding(opening_balance_id: int) -> Decimal:
+    """
+    What the customer still owes on the opening balance (§6.2): amount minus
+    what has been paid while it is POSTED, and 0 once it is VOIDED. Never
+    revenue, and never part of any sale's figures.
+    """
+    row = (
+        CustomerOpeningBalance.objects.filter(pk=opening_balance_id)
+        .values_list("status", "amount")
+        .first()
+    )
+    if row is None or row[0] != CustomerOpeningBalance.Status.POSTED:
+        return Decimal("0.00")
+    return row[1] - opening_balance_paid(opening_balance_id)
+
+
+def opening_balance_payment_status(opening_balance_id: int) -> str:
+    """UNPAID, PARTIAL, PAID, or NOT_APPLICABLE once voided (§6.2)."""
+    status = (
+        CustomerOpeningBalance.objects.filter(pk=opening_balance_id)
+        .values_list("status", flat=True)
+        .first()
+    )
+    if status != CustomerOpeningBalance.Status.POSTED:
+        return "NOT_APPLICABLE"
+    if opening_balance_outstanding(opening_balance_id) == 0:
+        return "PAID"
+    return "PARTIAL" if opening_balance_paid(opening_balance_id) > 0 else "UNPAID"

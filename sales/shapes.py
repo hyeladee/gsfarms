@@ -28,6 +28,16 @@ class SaleInfo:
 
 
 @dataclass(frozen=True)
+class OpeningBalanceInfo:
+    """What other apps may know about a customer's opening balance."""
+
+    id: int
+    customer_id: int
+    status: str  # POSTED or VOIDED
+    date: datetime.date
+
+
+@dataclass(frozen=True)
 class ReturnLine:
     """Birds coming back from one line of a sale (input of record_return)."""
 

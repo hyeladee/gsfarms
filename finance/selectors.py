@@ -73,6 +73,15 @@ def sale_amount_refunded(sale_id: int) -> Decimal:
     return _posted_total(sale_id, Payment.Type.REFUND)
 
 
+def opening_balance_amount_paid(opening_balance_id: int) -> Decimal:
+    """Money received toward an opening balance: its POSTED payments (§6.2)."""
+    return Payment.objects.filter(
+        opening_balance_id=opening_balance_id,
+        type=Payment.Type.PAYMENT,
+        status=Payment.Status.POSTED,
+    ).aggregate(total=Coalesce(Sum("amount"), _ZERO, output_field=_MONEY))["total"]
+
+
 def _posted_total(sale_id: int, payment_type: str) -> Decimal:
     return Payment.objects.filter(
         sale_id=sale_id, type=payment_type, status=Payment.Status.POSTED

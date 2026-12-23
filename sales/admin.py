@@ -2,6 +2,7 @@ from django.contrib import admin
 
 from common.admin import ReadOnlyAdmin
 from sales.models import (
+    CustomerOpeningBalance,
     Sale,
     SaleAdjustment,
     SaleItem,
@@ -42,3 +43,10 @@ class SaleAdjustmentAdmin(ReadOnlyAdmin):
     list_display = ("pk", "sale", "amount", "reason", "date", "status")
     list_filter = ("status", "reason")
     list_select_related = ("sale",)
+
+
+@admin.register(CustomerOpeningBalance)
+class CustomerOpeningBalanceAdmin(ReadOnlyAdmin):
+    list_display = ("pk", "customer", "amount", "date", "status")
+    list_filter = ("status",)
+    list_select_related = ("customer",)
