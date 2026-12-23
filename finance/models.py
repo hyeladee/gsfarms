@@ -264,3 +264,36 @@ class Expense(RequestKeyModel, VoidMarkerModel):
 
     def __str__(self):
         return f"Expense {self.pk} ({self.category})"
+
+
+class Transfer(RequestKeyModel, VoidMarkerModel):
+    """
+    Money moved between two of the business's own accounts (§7.1): one OUT
+    transaction on the source and one IN transaction on the destination, bound
+    together here. Never revenue or expense. Written by execute_transfer(); the
+    only change ever allowed is being voided.
+    """
+
+    source_transaction = models.OneToOneField(
+        FinancialTransaction, on_delete=models.PROTECT, related_name="out_transfer"
+    )
+    destination_transaction = models.OneToOneField(
+        FinancialTransaction, on_delete=models.PROTECT, related_name="in_transfer"
+    )
+    notes = models.TextField(blank=True, default="")
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [
+            ("execute_transfer", "Can move money between accounts"),
+            ("void_transfer", "Can void a transfer"),
+        ]
+        constraints = VoidMarkerModel.Meta.constraints + [
+            # The two legs are two different transactions.
+            models.CheckConstraint(
+                condition=~models.Q(source_transaction=models.F("destination_transaction")),
+                name="finance_transfer_legs_differ",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Transfer {self.pk}"

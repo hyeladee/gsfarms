@@ -7,6 +7,7 @@ from finance.models import (
     FinancialTransaction,
     Payment,
     PeriodLock,
+    Transfer,
 )
 
 
@@ -41,3 +42,10 @@ class ExpenseAdmin(ReadOnlyAdmin):
     list_display = ("id", "category", "batch", "status", "financial_transaction")
     list_filter = ("category", "status")
     list_select_related = ("financial_transaction", "batch")
+
+
+@admin.register(Transfer)
+class TransferAdmin(ReadOnlyAdmin):
+    list_display = ("id", "source_transaction", "destination_transaction", "status")
+    list_filter = ("status",)
+    list_select_related = ("source_transaction", "destination_transaction")
