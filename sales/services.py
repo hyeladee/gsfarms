@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from audit.services import (
@@ -44,6 +44,7 @@ from farm.services import (
 )
 from finance.services import acquire_period_lock
 from sales.models import (
+    CustomerOpeningBalance,
     Sale,
     SaleAdjustment,
     SaleItem,
@@ -54,13 +55,20 @@ from sales.selectors import (
     amount_paid,
     amount_refunded,
     batch_ids,
+    opening_balance_paid,
     outstanding_balance,
     quantity_on_sale,
     returnable_quantity,
     subtotal,
     total,
 )
-from sales.shapes import DraftSaleChanges, ReturnLine, SaleInfo, SaleItemChanges
+from sales.shapes import (
+    DraftSaleChanges,
+    OpeningBalanceInfo,
+    ReturnLine,
+    SaleInfo,
+    SaleItemChanges,
+)
 from users.services import authorize
 
 # The only keys the update services accept (§1.3.3).
@@ -664,6 +672,137 @@ def acquire_sale_lock(sale_id: int) -> SaleInfo:
     return SaleInfo(
         id=sale.pk, customer_id=sale.customer_id, status=sale.status, date=sale.date
     )
+
+
+def record_opening_balance(
+    customer_id: int, amount: Decimal, notes: str, user, request_key=None
+) -> CustomerOpeningBalance:
+    """
+    Record what a customer already owed on the day of the move from Excel
+    (§6.3). No money and no birds move, no sale exists, and it is never
+    revenue. It is dated today. A customer has at most one POSTED opening
+    balance.
+    """
+    authorize(user, "sales.record_opening_balance")
+    customer = _clean_id(customer_id, "customer_id")
+    value = clean_money(amount, "amount")
+    text = clean_text(
+        notes,
+        "notes",
+        max_length=NOTES_MAX_LENGTH,
+        required=True,
+        min_length=REASON_MIN_LENGTH,
+    )
+    key = clean_request_key(request_key)
+
+    def work() -> CustomerOpeningBalance:
+        _require_customer(customer)
+        _require_no_posted_opening_balance(customer)
+        try:
+            # A nested block, so the check below can still query after a
+            # failed insert.
+            with transaction.atomic():
+                record = CustomerOpeningBalance.objects.create(
+                    customer_id=customer,
+                    amount=value,
+                    date=today(),
+                    notes=text,
+                    created_by=user,
+                    request_key=key,
+                )
+        except IntegrityError:
+            # Another request saved this customer's balance a moment ago.
+            _require_no_posted_opening_balance(customer)
+            raise
+        log_event(
+            user,
+            CREATE,
+            record,
+            {
+                "customer_id": customer,
+                "amount": f"{value:.2f}",
+                "notes": text,
+                "date": record.date.isoformat(),
+            },
+        )
+        return record
+
+    return run_once(CustomerOpeningBalance, request_key, work)
+
+
+def void_opening_balance(
+    opening_balance_id: int, reason: str, user
+) -> CustomerOpeningBalance:
+    """
+    Void an opening balance recorded by mistake (§6.3). Refused while any
+    POSTED payment points at it: void those first. Needs no request_key: a
+    second void is already refused.
+    """
+    authorize(user, "sales.void_opening_balance")
+    balance_id = _clean_id(opening_balance_id, "opening_balance_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        record = (
+            CustomerOpeningBalance.objects.select_for_update()
+            .filter(pk=balance_id)
+            .first()
+        )
+        if record is None:
+            raise NotFound("Opening balance", balance_id)
+        if record.status != CustomerOpeningBalance.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        # A payment on it locks this same row first (record_opening_balance_
+        # payment), so none can slip in between this check and the write.
+        if opening_balance_paid(record.pk) > 0:
+            raise Conflict(
+                "opening_balance_has_payments",
+                "Money has been paid toward this opening balance. "
+                "Void those payments first.",
+            )
+        record.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            record,
+            {"status": {"from": "POSTED", "to": "VOIDED"}, "void_reason": why},
+        )
+    return record
+
+
+def acquire_opening_balance_lock(opening_balance_id: int) -> OpeningBalanceInfo:
+    """
+    Lock the opening balance row until the caller's transaction ends, so no
+    other request can pay toward it, void a payment on it, or void it between
+    a check and a write (§2.1, principle 7). Internal: no permission check.
+    Used by the money services of finance, after the period lock (if they take
+    one) and before any account lock.
+    """
+    require_transaction()
+    record = (
+        CustomerOpeningBalance.objects.select_for_update()
+        .filter(pk=opening_balance_id)
+        .first()
+    )
+    if record is None:
+        raise NotFound("Opening balance", opening_balance_id)
+    return OpeningBalanceInfo(
+        id=record.pk,
+        customer_id=record.customer_id,
+        status=record.status,
+        date=record.date,
+    )
+
+
+def _require_no_posted_opening_balance(customer_id: int) -> None:
+    exists = CustomerOpeningBalance.objects.filter(
+        customer_id=customer_id, status=CustomerOpeningBalance.Status.POSTED
+    ).exists()
+    if exists:
+        raise Conflict(
+            "opening_balance_exists",
+            "This customer already has an opening balance. "
+            "Void it first to record a different amount.",
+        )
 
 
 def _require_batch(batch_id: int):

@@ -990,6 +990,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 - **(Atomic)** Creates the `CustomerOpeningBalance` (`date` = today, `status` = `POSTED`) → logs to `audit` (action `CREATE`).
 - No `FinancialTransaction` is created, no stock moves, and no sale exists.
 - **Effect:** the customer's `outstanding_balance` goes up by `amount` (§4.2). Revenue does not change.
+- **Refusals:** `opening_balance_exists` (`Conflict`); `NotFound` for a missing customer; and `ValidationFailed` on `amount` (above 0, two decimal places at most) or `notes` (3 to 500 characters). If two requests race, the database rule stops the second and it is refused with `opening_balance_exists` too. The same `request_key` returns the record that already exists (§2.4.6).
 
 **`void_opening_balance(opening_balance_id, reason, user)`**
 - **Permission:** `sales.void_opening_balance`
@@ -1000,6 +1001,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. Marks it `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   3. Logs to `audit` (action `VOID`).
 - **Effect:** the customer's `outstanding_balance` goes back down. The row stays in history, and no money moves.
+- **Refusals:** `already_voided` and `opening_balance_has_payments` (both `Conflict`); `NotFound`; and `ValidationFailed` on `reason` (3 to 500 characters). It takes no typed date, so it takes no period lock: the row lock is enough, because every payment toward it locks the same row first.
 
 ---
 
@@ -1138,6 +1140,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Creates the child `Payment` row (`type=PAYMENT`, `opening_balance` set, `sale` empty) tied to that transaction.
   5. Logs to `audit`.
 - Touches no stock and no revenue figure.
+- **Refusals:** `opening_balance_not_posted`, `account_not_active` and `overpayment` (all `Conflict`); `method_mismatch` (`ValidationFailed` on `method`); `NotFound` for a missing opening balance or account; and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the account's `opening_date` or the opening balance's `date`. Lock order: the period lock, then the `CustomerOpeningBalance` row, then the account row (§2.1, principle 7). The same `request_key` returns the payment that already exists (§2.4.6).
 
 **`record_refund(sale_id, amount, account_id, method, user, date=None, notes=None, request_key=None)`**
 - **Permission:** `finance.record_refund`
@@ -1162,7 +1165,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Logs to `audit` (action `VOID`).
 - **Effect:** a voided payment stops counting toward `amount_paid`, so the outstanding balance goes back up. A voided refund stops counting toward `amount_refunded`, so `net_paid` goes back up. The account balance stays correct because the original and the reversal both remain in the ledger. Period reports count the original in its own period and the reversal in the period of the void (§7.4).
 - A mistaken payment is **voided, not refunded**. A refund would also lower revenue (§7.4), which would be wrong because the sale itself was not refunded.
-- **Refusals:** `already_voided`, `sale_not_confirmed` and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. Payments on an opening balance can be voided from step 19 on, when `Payment` gets its `opening_balance` link.
+- **Refusals:** `already_voided`, `sale_not_confirmed`, `opening_balance_not_posted` (a payment on an opening balance whose balance is not `POSTED`; the services never produce that state, so it is a safety check) and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. A payment on an opening balance locks the opening balance row instead of the `Sale` row, and has no `void_exceeds_net_paid` rule, because an opening balance has no refunds.
 
 **`record_expense(amount, account_id, category, user, date=None, batch_id=None, request_key=None)`**
 - **Permission:** `finance.add_expense`
