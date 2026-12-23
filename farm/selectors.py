@@ -51,6 +51,20 @@ def quarantine_remaining(start_event_id: int) -> int:
     return start.quantity - left
 
 
+def return_quarantine_start(sale_return_item_id: int) -> int | None:
+    """
+    The id of the quarantine START made for one returned line, or None. Only a
+    return sets reference_id on a START (§5.1).
+    """
+    return (
+        QuarantineEvent.objects.filter(
+            type=QuarantineEvent.Type.START, reference_id=sale_return_item_id
+        )
+        .values_list("pk", flat=True)
+        .first()
+    )
+
+
 def available_quantity(batch_id: int) -> int:
     """Birds that can be sold or recorded: live minus quarantined (§5.2)."""
     return live_quantity(batch_id) - quarantined_quantity(batch_id)

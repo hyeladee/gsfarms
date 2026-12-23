@@ -257,6 +257,8 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
   - `Sale`: `discount >= 0`; a `CONFIRMED` sale has `date` and `confirmed_at`. `SaleItem`: `quantity > 0`, `unit_price >= 0`.
+  - `SaleAdjustment`: `amount > 0`; a `RETURNED_BIRDS` adjustment has a return.
+  - `SaleReturnItem`: `quantity` from `1` to `MAX_QTY`; a sale item appears only once in a return. Its rows refuse every change and delete; the void marker on the `SaleReturn` covers them.
   - Unique (ignoring case): `sku` (when given), batch `code`, financial account name, customer email and phone (when given), `sale_number`.
 - **One database engine.** PostgreSQL is used everywhere, including development and tests. SQLite silently ignores row locks (`select_for_update`, principle 7), stores decimals as floating-point numbers, and treats some database rules differently, so passing tests on it would prove nothing about the locking and money rules.
 - **A direct write that skips a service is a defect**, found by code review and by the integrity check, never something to work around.
@@ -927,6 +929,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. If the sale was `CONFIRMED`: acquires the batch locks (ascending batch id) and posts a positive `SALE_REVERSAL` movement per item through `farm.services.post_bird_movement()` (`reference_id` = the `SaleItem`, `date` = today). The original `SALE` movements are never edited.
   3. Sets `status = CANCELLED`, `cancelled_at` = now, `cancelled_by` and `cancel_reason`.
   4. Logs to `audit` (action `CANCEL`).
+- **Refusals:** `already_cancelled`, `sale_has_payments`, `sale_has_returns` and `sale_has_adjustments` (all `Conflict`), and `ValidationFailed` on `reason`; `NotFound` for the sale. A draft is never refused for money, returns or adjustments. It takes no typed date, so it takes no period lock. Lock order: the `Sale` row, then the batches in ascending id.
 - **Dated like a void.** The sale keeps counting in revenue for the period it was confirmed, and the cancellation takes its value out in the period it happened (§7.4). A locked period never changes.
 
 **`record_return(sale_id, items, date, reason, user, notes=None, request_key=None)`**
@@ -942,6 +945,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 - **Why quarantine:** returned birds may be damaged or carry disease. They come back as live stock, but they are not sellable until a Farm Manager releases them, or they are recorded as died, using the normal quarantine services (`release_quarantine`, `record_mortality` from quarantine).
 - Moves no money. Whether the customer gets a refund is a separate step (`finance.record_refund`).
 - Birds that died on the way or at the customer's never come back, so there is no return for them. Their stock was already deducted at the sale, so only a refund (if agreed) is recorded.
+- **Refusals:** `sale_not_confirmed` and `return_exceeds_sold` (both `Conflict`); `no_items` and `duplicate_item` (`ValidationFailed` on `items`); the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, all on `date`); `NotFound` for a sale, or a sale item that is not on this sale. No lock date applies.
 
 **`void_return(return_id, reason, user)`**
 - **Permission:** `sales.void_return`
@@ -954,6 +958,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   4. Marks the `SaleReturn` as `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   5. Logs to `audit` (action `VOID`).
 - **Effect:** `live_quantity` and `quarantined_quantity` both drop by the returned quantity, so `available_quantity` does not change. `returnable_quantity` is restored. If nothing else blocks it, the sale can be cancelled again.
+- **Refusals:** `already_voided`, `quarantine_touched` and `adjustment_linked` (all `Conflict`), and `ValidationFailed` on `reason`.
 
 **`record_sale_adjustment(sale_id, amount, reason, notes, user, sale_return_id=None, request_key=None)`**
 - **Permission:** `sales.record_adjustment`
@@ -964,6 +969,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. Creates the `SaleAdjustment` (`date` = today, `status` = `POSTED`, linked to the return if one was given).
   3. Logs to `audit` (action `CREATE`).
 - No `FinancialTransaction` is created and no stock moves.
+- **Refusals:** `sale_not_confirmed`, `return_voided` and `adjustment_exceeds_balance` (all `Conflict`); `return_required` (`ValidationFailed` on `sale_return_id`); `invalid_choice` on `reason`; `required` or `too_short` on `notes`; `NotFound` for a sale, or for a return that is not on this sale. No lock date applies, because the date is always today. Lock order: the `Sale` row.
 - **Effect:** `outstanding_balance` goes down by `amount`. Revenue goes down by `amount` in the period of the adjustment (§7.4).
 
 **`void_sale_adjustment(adjustment_id, reason, user)`**
@@ -974,6 +980,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   1. Locks the `Sale` row and checks the preconditions.
   2. Marks the adjustment `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   3. Logs to `audit` (action `VOID`).
+- **Refusals:** `already_voided` and `sale_not_confirmed` (both `Conflict`), and `ValidationFailed` on `reason`.
 - **Effect:** `outstanding_balance` goes back up. In reports the adjustment stays in its own period and the void counts in the period of the void (§7.4).
 
 **`record_opening_balance(customer_id, amount, notes, user, request_key=None)`**
@@ -983,6 +990,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 - **(Atomic)** Creates the `CustomerOpeningBalance` (`date` = today, `status` = `POSTED`) → logs to `audit` (action `CREATE`).
 - No `FinancialTransaction` is created, no stock moves, and no sale exists.
 - **Effect:** the customer's `outstanding_balance` goes up by `amount` (§4.2). Revenue does not change.
+- **Refusals:** `opening_balance_exists` (`Conflict`); `NotFound` for a missing customer; and `ValidationFailed` on `amount` (above 0, two decimal places at most) or `notes` (3 to 500 characters). If two requests race, the database rule stops the second and it is refused with `opening_balance_exists` too. The same `request_key` returns the record that already exists (§2.4.6).
 
 **`void_opening_balance(opening_balance_id, reason, user)`**
 - **Permission:** `sales.void_opening_balance`
@@ -993,6 +1001,7 @@ Revenue is recognized at `total` regardless of cash actually received — `total
   2. Marks it `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   3. Logs to `audit` (action `VOID`).
 - **Effect:** the customer's `outstanding_balance` goes back down. The row stays in history, and no money moves.
+- **Refusals:** `already_voided` and `opening_balance_has_payments` (both `Conflict`); `NotFound`; and `ValidationFailed` on `reason` (3 to 500 characters). It takes no typed date, so it takes no period lock: the row lock is enough, because every payment toward it locks the same row first.
 
 ---
 
@@ -1131,6 +1140,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Creates the child `Payment` row (`type=PAYMENT`, `opening_balance` set, `sale` empty) tied to that transaction.
   5. Logs to `audit`.
 - Touches no stock and no revenue figure.
+- **Refusals:** `opening_balance_not_posted`, `account_not_active` and `overpayment` (all `Conflict`); `method_mismatch` (`ValidationFailed` on `method`); `NotFound` for a missing opening balance or account; and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the account's `opening_date` or the opening balance's `date`. Lock order: the period lock, then the `CustomerOpeningBalance` row, then the account row (§2.1, principle 7). The same `request_key` returns the payment that already exists (§2.4.6).
 
 **`record_refund(sale_id, amount, account_id, method, user, date=None, notes=None, request_key=None)`**
 - **Permission:** `finance.record_refund`
@@ -1155,7 +1165,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Logs to `audit` (action `VOID`).
 - **Effect:** a voided payment stops counting toward `amount_paid`, so the outstanding balance goes back up. A voided refund stops counting toward `amount_refunded`, so `net_paid` goes back up. The account balance stays correct because the original and the reversal both remain in the ledger. Period reports count the original in its own period and the reversal in the period of the void (§7.4).
 - A mistaken payment is **voided, not refunded**. A refund would also lower revenue (§7.4), which would be wrong because the sale itself was not refunded.
-- **Refusals:** `already_voided`, `sale_not_confirmed` and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. Payments on an opening balance can be voided from step 19 on, when `Payment` gets its `opening_balance` link.
+- **Refusals:** `already_voided`, `sale_not_confirmed`, `opening_balance_not_posted` (a payment on an opening balance whose balance is not `POSTED`; the services never produce that state, so it is a safety check) and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. A payment on an opening balance locks the opening balance row instead of the `Sale` row, and has no `void_exceeds_net_paid` rule, because an opening balance has no refunds.
 
 **`record_expense(amount, account_id, category, user, date=None, batch_id=None, request_key=None)`**
 - **Permission:** `finance.add_expense`
@@ -1391,7 +1401,7 @@ The system is correct when this sequence works end-to-end, across every app boun
 25. Try a return that lists the same sale item twice (`sales.record_return`). **Refused**, even if each line alone would be allowed.
 26. Create a second batch of 100 birds and quarantine 10 there. Try to record a mortality on the first batch from that quarantine incident. **Refused**, because the incident belongs to another batch.
 27. Record a mortality of 50 on the first batch by mistake (`farm.record_mortality`). [live 851, available 831] Then void it (`farm.void_mortality`). [live 901, available 881. The record stays, marked `VOIDED`, and `mortality_rate` ignores it]
-28. Try an expense of ₦500,000 (`finance.record_expense`). **Refused**, because the account holds only ₦185,000. Try a transfer from an account to itself. **Refused.**
+28. Try an expense of ₦500,000 (`finance.record_expense`). **Refused**, because the account holds only ₦185,000. Try a refund of ₦1,000 from the cash account (`finance.record_refund`). **Refused**, because that account holds ₦0, although the customer has paid far more than that. Try a transfer from an account to itself. **Refused.**
 29. Confirm a second sale of 5 birds, then cancel it with a reason on the next day (`sales.cancel_sale`). [live 901, available 881. The sale shows no balance owed. In revenue reports the sale counts in the period of its confirmation, which does not change, and the cancellation counts, as a deduction of ₦22,500, in the period of the cancellation]
 30. Send the same payment of ₦10,000 twice with the same `request_key` (`finance.record_customer_payment`). [only one payment exists, and only one audit entry]
 31. Try to add a sale item from a batch that is not `ACTIVE` (`sales.add_sale_item`). **Refused.** Try to add more birds than the batch has available, in one line, or in two lines of the same batch that are too many together. **Refused.** Try to change a line's quantity to more than the available stock (`sales.update_sale_item`), even when the change lowers it. **Refused.** A price-only change is allowed.
