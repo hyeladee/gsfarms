@@ -25,6 +25,7 @@ from finance.models import (
     FinancialTransaction,
     Payment,
     PeriodLock,
+    Transfer,
 )
 from finance.selectors import (
     account_current_balance,
@@ -820,6 +821,165 @@ def void_expense(expense_id: int, reason: str, user) -> Expense:
             },
         )
     return expense
+
+
+def execute_transfer(
+    source_account_id: int,
+    dest_account_id: int,
+    amount: Decimal,
+    user,
+    date: datetime.date | None = None,
+    notes: str | None = None,
+    request_key=None,
+) -> Transfer:
+    """
+    Move money between two of the business's own accounts (§7.3). One
+    transaction: an OUT transaction on the source, an IN transaction on the
+    destination, the Transfer that binds them, and the audit entry. It is never
+    revenue or expense.
+
+    Lock order (§2.1, principle 7): the period lock, then both account rows in
+    ascending id. The source may not go below zero on any day from `date` to
+    today (§2.4.7). Sending the same request_key again returns the transfer
+    that already exists and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.execute_transfer")
+    source_id = _clean_id(source_account_id, "source_account_id")
+    dest_id = _clean_id(dest_account_id, "dest_account_id")
+    amount = clean_money(amount, "amount")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH)
+    key = clean_request_key(request_key)
+    if source_id == dest_id:
+        raise ValidationFailed(
+            "same_account",
+            "The money must go to a different account.",
+            "dest_account_id",
+        )
+
+    def work() -> Transfer:
+        locked_until = acquire_period_lock()
+        accounts = acquire_account_lock([source_id, dest_id])
+        source, dest = accounts[source_id], accounts[dest_id]
+        for account in (source, dest):
+            if not account.is_active:
+                raise Conflict(
+                    "account_not_active", f"The account {account.name} is not active."
+                )
+        day = clean_money_date(
+            date,
+            "date",
+            locked_until=locked_until,
+            not_before=max(source.opening_date, dest.opening_date),
+        )
+        if amount > account_lowest_balance_since(source.pk, day):
+            raise Conflict(
+                "overdraft",
+                "The source account does not have enough money for this transfer.",
+            )
+        leg_out = FinancialTransaction.objects.create(
+            account=source,
+            direction=FinancialTransaction.Direction.OUT,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.TRANSFER,
+            reference=f"Transfer to account {dest.pk}",
+            description=text,
+            created_by=user,
+        )
+        leg_in = FinancialTransaction.objects.create(
+            account=dest,
+            direction=FinancialTransaction.Direction.IN,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.TRANSFER,
+            reference=f"Transfer from account {source.pk}",
+            description=text,
+            created_by=user,
+        )
+        transfer = Transfer.objects.create(
+            source_transaction=leg_out,
+            destination_transaction=leg_in,
+            notes=text,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            transfer,
+            {
+                "amount": f"{amount:.2f}",
+                "source_account_id": source.pk,
+                "dest_account_id": dest.pk,
+                "date": day.isoformat(),
+                "notes": text,
+                "source_transaction_id": leg_out.pk,
+                "destination_transaction_id": leg_in.pk,
+            },
+        )
+        return transfer
+
+    return run_once(Transfer, key, work)
+
+
+def void_transfer(transfer_id: int, reason: str, user) -> Transfer:
+    """
+    Void a transfer recorded by mistake (§7.3). The row stays, marked VOIDED,
+    and two REVERSAL transactions dated today put the money back: an IN on the
+    source and an OUT on the destination. Both are created or neither. Never
+    blocked by a balance (§2.4.7). Needs no request_key: a second void is
+    already refused.
+
+    Locks the Transfer row. No period lock and no account lock: a void takes no
+    typed date and is never blocked by a balance.
+    """
+    authorize(user, "finance.void_transfer")
+    transfer_id = _clean_id(transfer_id, "transfer_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        transfer = (
+            Transfer.objects.select_for_update()
+            .select_related("source_transaction", "destination_transaction")
+            .filter(pk=transfer_id)
+            .first()
+        )
+        if transfer is None:
+            raise NotFound("Transfer", transfer_id)
+        if transfer.status != Transfer.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        out_leg = transfer.source_transaction
+        in_leg = transfer.destination_transaction
+        back_to_source = FinancialTransaction.objects.create(
+            account_id=out_leg.account_id,
+            direction=FinancialTransaction.Direction.IN,
+            amount=out_leg.amount,
+            date=today(),
+            type=FinancialTransaction.Type.REVERSAL,
+            reverses=out_leg,
+            reference=f"Void of transfer {transfer.pk}",
+            created_by=user,
+        )
+        out_of_destination = FinancialTransaction.objects.create(
+            account_id=in_leg.account_id,
+            direction=FinancialTransaction.Direction.OUT,
+            amount=in_leg.amount,
+            date=today(),
+            type=FinancialTransaction.Type.REVERSAL,
+            reverses=in_leg,
+            reference=f"Void of transfer {transfer.pk}",
+            created_by=user,
+        )
+        transfer.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            transfer,
+            {
+                "status": {"from": "POSTED", "to": "VOIDED"},
+                "void_reason": why,
+                "reversal_transaction_ids": [back_to_source.pk, out_of_destination.pk],
+            },
+        )
+    return transfer
 
 
 def _clean_id(value: int, field: str) -> int:
