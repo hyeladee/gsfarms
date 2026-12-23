@@ -165,11 +165,23 @@ class Payment(RequestKeyModel, VoidMarkerModel):
         PAYMENT = "PAYMENT", "Payment"
         REFUND = "REFUND", "Refund"
 
-    # A text reference, so finance never imports sales.models (§1.2). Step 19
-    # makes it optional and adds opening_balance beside it, with the rule that
-    # exactly one of the two is set.
+    # Text references, so finance never imports sales.models (§1.2). Exactly
+    # one of the two is set: a payment is on a sale or on an opening balance
+    # (a database rule below). `sale` is empty for a payment on an opening
+    # balance.
     sale = models.ForeignKey(
-        "sales.Sale", on_delete=models.PROTECT, related_name="payments"
+        "sales.Sale",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+    opening_balance = models.ForeignKey(
+        "sales.CustomerOpeningBalance",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payments",
     )
     type = models.CharField(max_length=7, choices=Type.choices)
     financial_transaction = models.OneToOneField(
@@ -198,7 +210,57 @@ class Payment(RequestKeyModel, VoidMarkerModel):
                 condition=models.Q(amount__gt=0),
                 name="finance_payment_amount_positive",
             ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(sale__isnull=False, opening_balance__isnull=True)
+                    | models.Q(sale__isnull=True, opening_balance__isnull=False)
+                ),
+                name="finance_payment_one_target",
+            ),
+            # V1 has no refund on an opening balance (§9.2).
+            models.CheckConstraint(
+                condition=models.Q(opening_balance__isnull=True)
+                | models.Q(type="PAYMENT"),
+                name="finance_payment_opening_balance_only_payment",
+            ),
         ]
 
     def __str__(self):
+        if self.opening_balance_id is not None:
+            return f"{self.type} {self.amount} on opening balance {self.opening_balance_id}"
         return f"{self.type} {self.amount} on sale {self.sale_id}"
+
+
+class Expense(RequestKeyModel, VoidMarkerModel):
+    """
+    Money the business spent (§7.1). It points at its one OUT transaction, and
+    the account, amount and date are read from there. Written by
+    record_expense(); the only change ever allowed is being voided.
+    """
+
+    class Category(models.TextChoices):
+        FEED = "FEED", "Feed"
+        TRANSPORTATION = "TRANSPORTATION", "Transportation"
+        HEALTH = "HEALTH", "Health"
+        UTILITIES = "UTILITIES", "Utilities"
+        CONSUMABLES = "CONSUMABLES", "Consumables"
+        RENT = "RENT", "Rent"
+        WAGES = "WAGES", "Wages"
+        OTHER = "OTHER", "Other"
+
+    financial_transaction = models.OneToOneField(
+        FinancialTransaction, on_delete=models.PROTECT, related_name="expense"
+    )
+    category = models.CharField(max_length=14, choices=Category.choices)
+    # A text reference, so finance never imports farm.models (§1.2). Any batch
+    # status is allowed: late costs such as a final feed bill are real.
+    batch = models.ForeignKey(
+        "farm.Batch", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    notes = models.TextField(blank=True, default="")
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [("void_expense", "Can void an expense")]
+
+    def __str__(self):
+        return f"Expense {self.pk} ({self.category})"

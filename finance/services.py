@@ -19,7 +19,13 @@ from common.validators import (
     clean_reason,
     clean_text,
 )
-from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
+from finance.models import (
+    Expense,
+    FinancialAccount,
+    FinancialTransaction,
+    Payment,
+    PeriodLock,
+)
 from finance.selectors import (
     account_current_balance,
     account_has_transactions,
@@ -29,8 +35,9 @@ from finance.selectors import (
     sale_amount_refunded,
     sale_lowest_net_paid_since,
 )
+from farm.selectors import get_batch
 from finance.shapes import AccountChanges
-from sales.selectors import outstanding_balance
+from sales.selectors import opening_balance_outstanding, outstanding_balance
 from users.services import authorize
 
 # One fixed number names the period lock. PostgreSQL advisory locks are
@@ -402,6 +409,102 @@ def record_customer_payment(
     return run_once(Payment, key, work)
 
 
+def record_opening_balance_payment(
+    opening_balance_id: int,
+    amount: Decimal,
+    account_id: int,
+    method: str,
+    user,
+    date: datetime.date | None = None,
+    request_key=None,
+) -> Payment:
+    """
+    Take a payment toward a customer's opening balance (§7.3). One transaction:
+    a transaction row (IN, CUSTOMER_PAYMENT), the Payment that points at it
+    (type PAYMENT, opening_balance set, sale empty), and the audit entry. It
+    touches no stock and no revenue figure.
+
+    Lock order (§2.1, principle 7): the period lock, then the opening balance
+    row, then the account row. Sending the same request_key again returns the
+    payment that already exists and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.add_payment")
+    balance_id = _clean_id(opening_balance_id, "opening_balance_id")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    method = clean_choice(method, FinancialAccount.Type.values, "method")
+    key = clean_request_key(request_key)
+
+    def work() -> Payment:
+        from sales.services import acquire_opening_balance_lock
+
+        locked_until = acquire_period_lock()
+        balance = acquire_opening_balance_lock(balance_id)
+        if balance.status != "POSTED":
+            raise Conflict(
+                "opening_balance_not_posted",
+                "Payments are only taken on an opening balance that has not "
+                "been voided.",
+            )
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if account.type != method:
+            raise ValidationFailed(
+                "method_mismatch",
+                "The payment method must be the type of the account.",
+                "method",
+            )
+        day = clean_money_date(
+            date,
+            "date",
+            locked_until=locked_until,
+            not_before=max(account.opening_date, balance.date),
+        )
+        owed = opening_balance_outstanding(balance.id)
+        if amount > owed:
+            raise Conflict(
+                "overpayment",
+                f"The customer owes {owed:.2f} on this opening balance. "
+                "A payment cannot be more than that.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.IN,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.CUSTOMER_PAYMENT,
+            reference=f"Opening balance {balance.id}",
+            created_by=user,
+        )
+        payment = Payment.objects.create(
+            opening_balance_id=balance.id,
+            type=Payment.Type.PAYMENT,
+            financial_transaction=money,
+            amount=amount,
+            method=method,
+            received_by=user,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            payment,
+            {
+                "opening_balance_id": balance.id,
+                "type": Payment.Type.PAYMENT,
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "method": method,
+                "date": day.isoformat(),
+                "transaction_id": money.pk,
+            },
+        )
+        return payment
+
+    return run_once(Payment, key, work)
+
+
 def record_refund(
     sale_id: int,
     amount: Decimal,
@@ -518,8 +621,9 @@ def void_payment(payment_id: int, reason: str, user) -> Payment:
     direction, dated today) cancels its money. Never blocked by a balance
     (§2.4.7). Needs no request_key: a second void is already refused.
 
-    Lock order: the Sale row first. No account lock is needed, because every
-    payment and refund on the sale locks the same Sale row first.
+    Lock order: the Sale row first (the opening balance row, for a payment on
+    one). No account lock is needed, because every payment and refund on the
+    sale locks the same row first.
     """
     authorize(user, "finance.void_payment")
     payment_id = _clean_id(payment_id, "payment_id")
@@ -528,26 +632,39 @@ def void_payment(payment_id: int, reason: str, user) -> Payment:
         found = Payment.objects.filter(pk=payment_id).first()
         if found is None:
             raise NotFound("Payment", payment_id)
-        # The Sale lock first, then read the payment again: it may have been
-        # voided while we waited.
-        from sales.services import acquire_sale_lock
+        # The Sale lock (or the opening balance lock) first, then read the
+        # payment again: it may have been voided while we waited.
+        from sales.services import acquire_opening_balance_lock, acquire_sale_lock
 
-        sale = acquire_sale_lock(found.sale_id)
+        if found.opening_balance_id is not None:
+            balance = acquire_opening_balance_lock(found.opening_balance_id)
+            sale = None
+        else:
+            sale = acquire_sale_lock(found.sale_id)
+            balance = None
         payment = Payment.objects.select_for_update().get(pk=payment_id)
         if payment.status != Payment.Status.POSTED:
             raise Conflict("already_voided", "This record is already voided.")
-        if sale.status != "CONFIRMED":
-            raise Conflict(
-                "sale_not_confirmed",
-                "Only payments on a confirmed sale can be voided.",
-            )
-        if payment.type == Payment.Type.PAYMENT:
-            net_paid = sale_amount_paid(sale.id) - sale_amount_refunded(sale.id)
-            if payment.amount > net_paid:
+        if balance is not None:
+            if balance.status != "POSTED":
                 raise Conflict(
-                    "void_exceeds_net_paid",
-                    "The customer has been refunded. Void the refund first.",
+                    "opening_balance_not_posted",
+                    "Only payments on an opening balance that has not been "
+                    "voided can be voided.",
                 )
+        else:
+            if sale.status != "CONFIRMED":
+                raise Conflict(
+                    "sale_not_confirmed",
+                    "Only payments on a confirmed sale can be voided.",
+                )
+            if payment.type == Payment.Type.PAYMENT:
+                net_paid = sale_amount_paid(sale.id) - sale_amount_refunded(sale.id)
+                if payment.amount > net_paid:
+                    raise Conflict(
+                        "void_exceeds_net_paid",
+                        "The customer has been refunded. Void the refund first.",
+                    )
         original = payment.financial_transaction
         opposite = (
             FinancialTransaction.Direction.OUT
@@ -576,6 +693,133 @@ def void_payment(payment_id: int, reason: str, user) -> Payment:
             },
         )
     return payment
+
+
+def record_expense(
+    amount: Decimal,
+    account_id: int,
+    category: str,
+    user,
+    date: datetime.date | None = None,
+    batch_id: int | None = None,
+    notes: str | None = None,
+    request_key=None,
+) -> Expense:
+    """
+    Record money the business spent (§7.3). One transaction: a transaction row
+    (OUT, EXPENSE), the Expense that points at it, and the audit entry.
+
+    Lock order (§2.1, principle 7): the period lock, then the account row. The
+    account may not go below zero on any day from `date` to today (§2.4.7).
+    Sending the same request_key again returns the expense that already exists
+    and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.add_expense")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    chosen = clean_choice(category, Expense.Category.values, "category")
+    batch = None if batch_id is None else _clean_id(batch_id, "batch_id")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH)
+    key = clean_request_key(request_key)
+
+    def work() -> Expense:
+        locked_until = acquire_period_lock()
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if batch is not None and get_batch(batch) is None:
+            raise NotFound("Batch", batch)
+        day = clean_money_date(
+            date, "date", locked_until=locked_until, not_before=account.opening_date
+        )
+        if amount > account_lowest_balance_since(account.pk, day):
+            raise Conflict(
+                "overdraft",
+                "The account does not have enough money for this expense.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.OUT,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.EXPENSE,
+            reference=f"Expense: {chosen}",
+            description=text,
+            created_by=user,
+        )
+        expense = Expense.objects.create(
+            financial_transaction=money,
+            category=chosen,
+            batch_id=batch,
+            notes=text,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            expense,
+            {
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "category": chosen,
+                "batch_id": batch,
+                "date": day.isoformat(),
+                "notes": text,
+                "transaction_id": money.pk,
+            },
+        )
+        return expense
+
+    return run_once(Expense, key, work)
+
+
+def void_expense(expense_id: int, reason: str, user) -> Expense:
+    """
+    Void an expense recorded by mistake (§7.3). The row stays, marked VOIDED,
+    and a REVERSAL transaction (same account and amount, IN, dated today)
+    gives the money back. Never blocked by a balance (§2.4.7). Needs no
+    request_key: a second void is already refused.
+
+    Locks the Expense row. No period lock and no account lock: a void takes no
+    typed date and is never blocked by a balance.
+    """
+    authorize(user, "finance.void_expense")
+    expense_id = _clean_id(expense_id, "expense_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        expense = (
+            Expense.objects.select_for_update()
+            .select_related("financial_transaction")
+            .filter(pk=expense_id)
+            .first()
+        )
+        if expense is None:
+            raise NotFound("Expense", expense_id)
+        if expense.status != Expense.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        original = expense.financial_transaction
+        reversal = FinancialTransaction.objects.create(
+            account_id=original.account_id,
+            direction=FinancialTransaction.Direction.IN,
+            amount=original.amount,
+            date=today(),
+            type=FinancialTransaction.Type.REVERSAL,
+            reverses=original,
+            reference=f"Void of expense {expense.pk}",
+            created_by=user,
+        )
+        expense.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            expense,
+            {
+                "status": {"from": "POSTED", "to": "VOIDED"},
+                "void_reason": why,
+                "reversal_transaction_id": reversal.pk,
+            },
+        )
+    return expense
 
 
 def _clean_id(value: int, field: str) -> int:

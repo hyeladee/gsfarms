@@ -25,3 +25,21 @@ class SaleInfo:
     customer_id: int
     status: str  # DRAFT, CONFIRMED or CANCELLED
     date: datetime.date | None  # empty until the sale is confirmed
+
+
+@dataclass(frozen=True)
+class OpeningBalanceInfo:
+    """What other apps may know about a customer's opening balance."""
+
+    id: int
+    customer_id: int
+    status: str  # POSTED or VOIDED
+    date: datetime.date
+
+
+@dataclass(frozen=True)
+class ReturnLine:
+    """Birds coming back from one line of a sale (input of record_return)."""
+
+    sale_item_id: int
+    quantity: int
