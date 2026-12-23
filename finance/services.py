@@ -19,7 +19,13 @@ from common.validators import (
     clean_reason,
     clean_text,
 )
-from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
+from finance.models import (
+    Expense,
+    FinancialAccount,
+    FinancialTransaction,
+    Payment,
+    PeriodLock,
+)
 from finance.selectors import (
     account_current_balance,
     account_has_transactions,
@@ -29,6 +35,7 @@ from finance.selectors import (
     sale_amount_refunded,
     sale_lowest_net_paid_since,
 )
+from farm.selectors import get_batch
 from finance.shapes import AccountChanges
 from sales.selectors import opening_balance_outstanding, outstanding_balance
 from users.services import authorize
@@ -686,6 +693,133 @@ def void_payment(payment_id: int, reason: str, user) -> Payment:
             },
         )
     return payment
+
+
+def record_expense(
+    amount: Decimal,
+    account_id: int,
+    category: str,
+    user,
+    date: datetime.date | None = None,
+    batch_id: int | None = None,
+    notes: str | None = None,
+    request_key=None,
+) -> Expense:
+    """
+    Record money the business spent (§7.3). One transaction: a transaction row
+    (OUT, EXPENSE), the Expense that points at it, and the audit entry.
+
+    Lock order (§2.1, principle 7): the period lock, then the account row. The
+    account may not go below zero on any day from `date` to today (§2.4.7).
+    Sending the same request_key again returns the expense that already exists
+    and writes nothing (§2.4.6).
+    """
+    authorize(user, "finance.add_expense")
+    account_id = _clean_id(account_id, "account_id")
+    amount = clean_money(amount, "amount")
+    chosen = clean_choice(category, Expense.Category.values, "category")
+    batch = None if batch_id is None else _clean_id(batch_id, "batch_id")
+    text = clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH)
+    key = clean_request_key(request_key)
+
+    def work() -> Expense:
+        locked_until = acquire_period_lock()
+        account = acquire_account_lock([account_id])[account_id]
+        if not account.is_active:
+            raise Conflict("account_not_active", "That account is not active.")
+        if batch is not None and get_batch(batch) is None:
+            raise NotFound("Batch", batch)
+        day = clean_money_date(
+            date, "date", locked_until=locked_until, not_before=account.opening_date
+        )
+        if amount > account_lowest_balance_since(account.pk, day):
+            raise Conflict(
+                "overdraft",
+                "The account does not have enough money for this expense.",
+            )
+        money = FinancialTransaction.objects.create(
+            account=account,
+            direction=FinancialTransaction.Direction.OUT,
+            amount=amount,
+            date=day,
+            type=FinancialTransaction.Type.EXPENSE,
+            reference=f"Expense: {chosen}",
+            description=text,
+            created_by=user,
+        )
+        expense = Expense.objects.create(
+            financial_transaction=money,
+            category=chosen,
+            batch_id=batch,
+            notes=text,
+            request_key=key,
+        )
+        log_event(
+            user,
+            CREATE,
+            expense,
+            {
+                "amount": f"{amount:.2f}",
+                "account_id": account.pk,
+                "category": chosen,
+                "batch_id": batch,
+                "date": day.isoformat(),
+                "notes": text,
+                "transaction_id": money.pk,
+            },
+        )
+        return expense
+
+    return run_once(Expense, key, work)
+
+
+def void_expense(expense_id: int, reason: str, user) -> Expense:
+    """
+    Void an expense recorded by mistake (§7.3). The row stays, marked VOIDED,
+    and a REVERSAL transaction (same account and amount, IN, dated today)
+    gives the money back. Never blocked by a balance (§2.4.7). Needs no
+    request_key: a second void is already refused.
+
+    Locks the Expense row. No period lock and no account lock: a void takes no
+    typed date and is never blocked by a balance.
+    """
+    authorize(user, "finance.void_expense")
+    expense_id = _clean_id(expense_id, "expense_id")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        expense = (
+            Expense.objects.select_for_update()
+            .select_related("financial_transaction")
+            .filter(pk=expense_id)
+            .first()
+        )
+        if expense is None:
+            raise NotFound("Expense", expense_id)
+        if expense.status != Expense.Status.POSTED:
+            raise Conflict("already_voided", "This record is already voided.")
+        original = expense.financial_transaction
+        reversal = FinancialTransaction.objects.create(
+            account_id=original.account_id,
+            direction=FinancialTransaction.Direction.IN,
+            amount=original.amount,
+            date=today(),
+            type=FinancialTransaction.Type.REVERSAL,
+            reverses=original,
+            reference=f"Void of expense {expense.pk}",
+            created_by=user,
+        )
+        expense.mark_voided(user=user, reason=why)
+        log_event(
+            user,
+            VOID,
+            expense,
+            {
+                "status": {"from": "POSTED", "to": "VOIDED"},
+                "void_reason": why,
+                "reversal_transaction_id": reversal.pk,
+            },
+        )
+    return expense
 
 
 def _clean_id(value: int, field: str) -> int:

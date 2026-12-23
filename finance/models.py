@@ -229,3 +229,38 @@ class Payment(RequestKeyModel, VoidMarkerModel):
         if self.opening_balance_id is not None:
             return f"{self.type} {self.amount} on opening balance {self.opening_balance_id}"
         return f"{self.type} {self.amount} on sale {self.sale_id}"
+
+
+class Expense(RequestKeyModel, VoidMarkerModel):
+    """
+    Money the business spent (§7.1). It points at its one OUT transaction, and
+    the account, amount and date are read from there. Written by
+    record_expense(); the only change ever allowed is being voided.
+    """
+
+    class Category(models.TextChoices):
+        FEED = "FEED", "Feed"
+        TRANSPORTATION = "TRANSPORTATION", "Transportation"
+        HEALTH = "HEALTH", "Health"
+        UTILITIES = "UTILITIES", "Utilities"
+        CONSUMABLES = "CONSUMABLES", "Consumables"
+        RENT = "RENT", "Rent"
+        WAGES = "WAGES", "Wages"
+        OTHER = "OTHER", "Other"
+
+    financial_transaction = models.OneToOneField(
+        FinancialTransaction, on_delete=models.PROTECT, related_name="expense"
+    )
+    category = models.CharField(max_length=14, choices=Category.choices)
+    # A text reference, so finance never imports farm.models (§1.2). Any batch
+    # status is allowed: late costs such as a final feed bill are real.
+    batch = models.ForeignKey(
+        "farm.Batch", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    notes = models.TextField(blank=True, default="")
+
+    class Meta(VoidMarkerModel.Meta):
+        permissions = [("void_expense", "Can void an expense")]
+
+    def __str__(self):
+        return f"Expense {self.pk} ({self.category})"
