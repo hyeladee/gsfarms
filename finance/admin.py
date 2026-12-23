@@ -1,7 +1,14 @@
 from django.contrib import admin
 
 from common.admin import ReadOnlyAdmin
-from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
+from finance.models import (
+    Expense,
+    FinancialAccount,
+    FinancialTransaction,
+    Payment,
+    PeriodLock,
+    Transfer,
+)
 
 
 @admin.register(FinancialAccount)
@@ -28,3 +35,17 @@ class PaymentAdmin(ReadOnlyAdmin):
     list_display = ("id", "sale", "type", "amount", "method", "status", "received_by")
     list_filter = ("type", "status", "method")
     list_select_related = ("sale", "received_by")
+
+
+@admin.register(Expense)
+class ExpenseAdmin(ReadOnlyAdmin):
+    list_display = ("id", "category", "batch", "status", "financial_transaction")
+    list_filter = ("category", "status")
+    list_select_related = ("financial_transaction", "batch")
+
+
+@admin.register(Transfer)
+class TransferAdmin(ReadOnlyAdmin):
+    list_display = ("id", "source_transaction", "destination_transaction", "status")
+    list_filter = ("status",)
+    list_select_related = ("source_transaction", "destination_transaction")

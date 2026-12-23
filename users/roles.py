@@ -64,6 +64,12 @@ _EDIT_ACCOUNTS = (
 _VIEW_PAYMENTS = frozenset({"finance.view_payment"})
 _RECORD_PAYMENTS = frozenset({"finance.add_payment"}) | _VIEW_PAYMENTS
 _VIEW_TRANSACTIONS = frozenset({"finance.view_financialtransaction"})
+_VIEW_EXPENSES = frozenset({"finance.view_expense"})
+_RECORD_EXPENSES = frozenset({"finance.add_expense"}) | _VIEW_EXPENSES
+_VOID_EXPENSES = frozenset({"finance.void_expense"}) | _VIEW_EXPENSES
+_VIEW_TRANSFERS = frozenset({"finance.view_transfer"})
+_RECORD_TRANSFERS = frozenset({"finance.execute_transfer"}) | _VIEW_TRANSFERS
+_VOID_TRANSFERS = frozenset({"finance.void_transfer"}) | _VIEW_TRANSFERS
 _RECORD_REFUNDS = frozenset({"finance.record_refund"}) | _VIEW_PAYMENTS
 _VOID_PAYMENTS = frozenset({"finance.void_payment"}) | _VIEW_PAYMENTS
 
@@ -85,6 +91,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _RECORD_PAYMENTS
     | _RECORD_REFUNDS
     | _VOID_PAYMENTS
+    | _RECORD_EXPENSES
+    | _VOID_EXPENSES
+    | _RECORD_TRANSFERS
+    | _VOID_TRANSFERS
     | _VIEW_TRANSACTIONS,
     FARM_MANAGER: _EDIT_PRODUCTS
     | _EDIT_BATCHES
@@ -121,6 +131,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _EDIT_ACCOUNTS
     | _RECORD_REFUNDS
     | _VOID_PAYMENTS
+    | _RECORD_EXPENSES
+    | _VOID_EXPENSES
+    | _RECORD_TRANSFERS
+    | _VOID_TRANSFERS
     | _VIEW_TRANSACTIONS,
     VIEWER: frozenset({"users.view_user", "audit.view_auditlog", "crm.view_customer"})
     | _VIEW_PRODUCTS
@@ -132,5 +146,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_LOCK
     | _VIEW_ACCOUNTS
     | _VIEW_PAYMENTS
+    | _VIEW_EXPENSES
+    | _VIEW_TRANSFERS
     | _VIEW_TRANSACTIONS,
 }

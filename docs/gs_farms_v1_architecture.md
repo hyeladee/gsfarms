@@ -1167,16 +1167,18 @@ Transfers move money between the business's own accounts — they are never reve
 - A mistaken payment is **voided, not refunded**. A refund would also lower revenue (§7.4), which would be wrong because the sale itself was not refunded.
 - **Refusals:** `already_voided`, `sale_not_confirmed`, `opening_balance_not_posted` (a payment on an opening balance whose balance is not `POSTED`; the services never produce that state, so it is a safety check) and `void_exceeds_net_paid` (all `Conflict`), and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Sale` row first, and every payment and refund on that sale locks the same row first, so they cannot race with it. A void is never blocked by an account balance, and it works on an inactive account. A payment on an opening balance locks the opening balance row instead of the `Sale` row, and has no `void_exceeds_net_paid` rule, because an opening balance has no refunds.
 
-**`record_expense(amount, account_id, category, user, date=None, batch_id=None, request_key=None)`**
+**`record_expense(amount, account_id, category, user, date=None, batch_id=None, notes=None, request_key=None)`**
 - **Permission:** `finance.add_expense`
-- **Preconditions:** `0 < amount`, within the money limit (§2.4.1); `category` is one of the listed values; the account exists and is active; `batch_id`, if given, exists.
-- **(Atomic)** Locks the account (`acquire_account_lock`) and checks that its balance is at least `amount` (§2.4.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated `date`, checked against §2.4.2) → creates the linked `Expense` detail row → logs to `audit`.
+- **Preconditions:** `0 < amount`, within the money limit (§2.4.1); `category` is one of the listed values; the account exists and is active; `batch_id`, if given, exists (a batch of any status, and the date need not be after its `start_date`, because late costs and chick purchases are real); `notes`, if given, is at most 2,000 characters.
+- **(Atomic)** Takes the period lock in shared mode and reads the lock date → locks the account (`acquire_account_lock`) and checks that the account is active and that it holds at least `amount` at the end of every day from `date` to today (§2.4.7) → creates a `FinancialTransaction` (`direction=OUT`, `type=EXPENSE`, dated `date`, checked against §2.4.2) → creates the linked `Expense` detail row → logs to `audit`.
+- **Refusals:** `account_not_active` and `overdraft` (both `Conflict`); `invalid_choice` on `category`; `NotFound` for a missing account or batch; `ValidationFailed` on `amount`; and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the account's `opening_date`. Lock order: the period lock, then the account row (§2.1, principle 7). The same `request_key` returns the expense that already exists (§2.4.6).
 
 **`execute_transfer(source_account_id, dest_account_id, amount, user, date=None, notes=None, request_key=None)`**
 - **Permission:** `finance.execute_transfer`
-- **Preconditions:** `0 < amount`; the source and destination are different accounts; both exist and are active.
-- **(Atomic)** Locks both accounts (`acquire_account_lock`, ascending id) and checks that the source balance is at least `amount` (§2.4.7) → creates an `OUT` transaction on the source account → creates an `IN` transaction on the destination account → binds both to a single `Transfer` row → logs to `audit`.
-- Both legs and the `Transfer` record are created together; a failure on either leg rolls back the whole transfer.
+- **Preconditions:** `0 < amount`; the source and destination are different accounts; both exist and are active; `notes`, if given, is at most 2,000 characters.
+- **(Atomic)** Takes the period lock in shared mode and reads the lock date → locks both accounts (`acquire_account_lock`, ascending id) and checks that the source holds at least `amount` at the end of every day from `date` to today (§2.4.7) → creates an `OUT` transaction on the source account → creates an `IN` transaction on the destination account → binds both to a single `Transfer` row → logs to `audit`.
+- Both legs and the `Transfer` record are created together; a failure on either leg rolls back the whole transfer. Both legs carry the same date and the notes.
+- **Refusals:** `account_not_active` and `overdraft` (both `Conflict`); `same_account` (`ValidationFailed` on `dest_account_id`); `ValidationFailed` on `amount`; `NotFound` for a missing account; and the date rules of §2.4.2 (`date_in_future`, `date_too_old`, `date_too_early`, `period_locked`, all on `date`), where `date` (default today) is also not before the `opening_date` of either account. Lock order: the period lock, then both account rows in ascending id (§2.1, principle 7), so two opposite transfers at once cannot block each other. The same `request_key` returns the transfer that already exists (§2.4.6).
 
 **`void_expense(expense_id, reason, user)`**
 - **Permission:** `finance.void_expense`
@@ -1188,6 +1190,7 @@ Transfers move money between the business's own accounts — they are never reve
   3. Marks the `Expense` as `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
   4. Logs to `audit` (action `VOID`).
 - **Effect:** the account balance goes back up. In reports the expense stays in its own period and the reversal counts as a negative expense in the period of the void.
+- **Refusals:** `already_voided` (`Conflict`); `NotFound`; and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Expense` row, and it is never blocked by an account balance or a lock date. It works on an inactive account.
 
 **`void_transfer(transfer_id, reason, user)`**
 - **Permission:** `finance.void_transfer`
@@ -1200,6 +1203,7 @@ Transfers move money between the business's own accounts — they are never reve
   4. Logs to `audit` (action `VOID`).
 - Both reversing legs are created together or not at all. Neither the transfer nor its reversals ever count as revenue or expense.
 - A void is never blocked by the current balance (§2.4.7). It can take an account below zero, and the integrity check reports that as a warning.
+- **Refusals:** `already_voided` (`Conflict`); `NotFound`; and `ValidationFailed` on `reason` (3 to 500 characters). A void takes no typed date, so it takes no period lock and no account lock: it locks the `Transfer` row, and it is never blocked by an account balance or a lock date. It works on inactive accounts.
 
 **`create_financial_account(name, type, opening_balance, user, opening_date=None)`**
 - **Permission:** `finance.add_financialaccount`
