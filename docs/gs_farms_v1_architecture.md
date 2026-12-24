@@ -163,7 +163,7 @@ These eight principles apply to every app. Other parts of this document refer to
 - The check is one line: `users.services.authorize(user, "<app>.<permission>")` (§3.4.1).
 - The order inside every mutating service is always: **authorize → open `transaction.atomic()` → validate and lock → write → audit → commit.** A denied request fails immediately and touches nothing.
 - Services check **permissions**, never **roles**. Roles (Farm Manager, Sales Staff, and so on) are only bundles of permissions, defined in one place (§3.4.4), so changing what a role can do never requires changing service code.
-- Only the outermost service checks. Internal functions that other services call (`post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine`, `audit.log_event`, `audit_user_session`) do not check permission themselves. They are internal and are never called from views.
+- Only the outermost service checks. Internal functions that other services call (`post_bird_movement`, `acquire_batch_lock`, `acquire_period_lock`, `acquire_account_lock`, `acquire_sale_lock`, `acquire_opening_balance_lock`, `start_quarantine`, `void_quarantine`, `audit.log_event`, `audit_user_session`) do not check permission themselves. They are internal and are never called from views.
 - Every mutating service takes the acting user as a required argument named `user`.
 
 ### 2.4 Validation & Guardrails
@@ -249,7 +249,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Ledgers cannot be changed.** `BirdMovement`, `QuarantineEvent`, `FinancialTransaction`, `PeriodLock` and `AuditLog` refuse every update and delete: saving an existing row, deleting a row, and the bulk `update()`, `delete()` and `bulk_update()` all raise an error.
 - **Void-marker models can change only their void fields.** `MortalityRecord`, `Payment`, `Expense`, `Transfer`, `SaleReturn`, `SaleAdjustment` and `CustomerOpeningBalance` can change only `status`, `voided_by`, `voided_at` and `void_reason`, and only through their void service. They can never be deleted. `Sale` and `SaleItem` change only while `DRAFT`, through the draft services.
 - **Django admin is read-only** for every business model. Nothing is added, edited or deleted there. Users and roles are managed through the `users` services.
-- **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
+- **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_period_lock`, `acquire_account_lock`, `acquire_sale_lock`, `acquire_opening_balance_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
 - **Database rules (second line of defence)**, in addition to the field rules above:
   - `BirdMovement`: `quantity` is not zero; the sign matches the type (`INITIAL`, `RETURN`, `SALE_REVERSAL`, `MORTALITY_REVERSAL` positive; `SALE`, `RETURN_REVERSAL`, `MORTALITY` negative; `ADJUSTMENT` either); `reference_id` is empty exactly for `INITIAL` and `ADJUSTMENT`; one movement per (`type`, `reference_id`) for every type except those two, so nothing can be posted twice; one `INITIAL` per batch.
   - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` per mortality record.
@@ -446,7 +446,7 @@ Defined with `Meta.permissions` on the named model. Everything not listed here u
 | `update_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
 | `deactivate_financial_account` | `finance.change_financialaccount` | Admin, Accountant |
 
-**Internal functions with no permission check** (called only by other services, never by views): `post_bird_movement`, `acquire_batch_lock`, `acquire_account_lock`, `start_quarantine`, `void_quarantine`, `audit.log_event`, `audit_user_session`. The permission sits on the outer action. For example, `confirm_sale` requires `sales.confirm_sale`, and the stock movement it posts internally does not need a second permission. This is what stops Sales Managers needing direct ledger-write rights. `record_return` and `void_return` work the same way: they post stock movements and change quarantine internally, so the person recording or voiding a return does not need any farm permission. Voiding is deliberately given to fewer roles than recording: the people who record customer money (Sales Staff) cannot erase it, and only Admin and Accountant can void a payment, refund, expense or transfer. Voiding a mortality is limited to Admin and Farm Manager.
+**Internal functions with no permission check** (called only by other services, never by views): `post_bird_movement`, `acquire_batch_lock`, `acquire_period_lock`, `acquire_account_lock`, `acquire_sale_lock`, `acquire_opening_balance_lock`, `start_quarantine`, `void_quarantine`, `audit.log_event`, `audit_user_session`. `common/test_wiring.py` checks this list against the code: every other public service must start with `authorize()`, and these may be imported only by the services named for them. The permission sits on the outer action. For example, `confirm_sale` requires `sales.confirm_sale`, and the stock movement it posts internally does not need a second permission. This is what stops Sales Managers needing direct ledger-write rights. `record_return` and `void_return` work the same way: they post stock movements and change quarantine internally, so the person recording or voiding a return does not need any farm permission. Voiding is deliberately given to fewer roles than recording: the people who record customer money (Sales Staff) cannot erase it, and only Admin and Accountant can void a payment, refund, expense or transfer. Voiding a mortality is limited to Admin and Farm Manager.
 
 #### 3.4.6 Looking at data (screen-level checks)
 Permissions to **look** at things are Django's built-in `view_*` permissions (`view_sale`, `view_batch`, and so on). They are checked by the view layer (each app's `views.py`) before a screen is shown, using Django's own `permission_required`, not by services. The demo screens and the API use one shared helper for this check (§1.3.4).
@@ -876,6 +876,10 @@ Revenue is recognized at `total` regardless of cash actually received — `total
 
 ### 6.3 Services (`sales/services.py`)
 
+**`acquire_sale_lock(sale_id)`** and **`acquire_opening_balance_lock(opening_balance_id)`**
+- **Permission:** none. Internal. Called by the money services of `finance` (`record_customer_payment`, `record_refund`, `void_payment`, `record_opening_balance_payment`), after the period lock (where they take one; voids do not) and before any account lock (§2.1, principle 7). `finance` imports them inside its functions, because a top-level import would be circular (`sales` calls `finance.acquire_period_lock`).
+- Each locks one row (`select_for_update`) until the caller's transaction ends and returns its main fields as a shape (`SaleInfo`, `OpeningBalanceInfo`), never the model. An id that does not exist is a `NotFound` error. Refuses to run outside a transaction. This is how a payment, a refund or a void is kept from racing another change to the same sale or opening balance.
+
 **`create_draft_sale(customer_id, user, channel="DIRECT", request_key=None)`**
 - **Permission:** `sales.add_sale`
 - Initiates a `Sale` shell in `DRAFT` status, no items yet, `discount = 0`, no `date` yet. The customer must exist and `channel` is `DIRECT` or `ONLINE` (default `DIRECT`). The system makes the `sale_number` from the sale's own id, in the same transaction (for example `S-000042`).
@@ -1108,6 +1112,10 @@ Transfers move money between the business's own accounts — they are never reve
 - **No overdraft:** a new refund, expense or transfer is refused if it would take the balance below zero (§2.4.7). Only a void can cause a negative balance, and the integrity check reports it as a warning.
 
 ### 7.3 Services (`finance/services.py`)
+
+**`acquire_period_lock()`**
+- **Permission:** none. Internal. Called first, before any row lock, by the six services that take a typed money date (§2.4.2): `sales.confirm_sale` and, in `finance`, `record_customer_payment`, `record_opening_balance_payment`, `record_refund`, `record_expense` and `execute_transfer`. Voids do not take it.
+- Takes the period lock in shared mode (a PostgreSQL advisory transaction lock) until the caller's transaction ends, then reads and returns the lock date, or `None` if no lock date is set. Any number of services can hold it together, but `set_lock_date` needs it alone, so an entry is either saved before the lock date moves or checked against the new one. The date is read after the lock is held, and that is the only safe order. Refuses to run outside a transaction. It is the only place in `finance` that uses raw SQL (the advisory lock), and it touches no table.
 
 **`acquire_account_lock(account_ids)`**
 - **Permission:** none. Internal, callable only from other services in `finance`.
