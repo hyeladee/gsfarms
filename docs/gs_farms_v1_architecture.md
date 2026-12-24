@@ -78,7 +78,7 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 #### 1.3.2 Reading data: selectors *(needed from day one)*
 - Each app has a `selectors.py` for reading. Selectors are read-only: no transaction, no audit entry, no permission check (view permissions are checked in the view layer, §3.4.6).
 - Every list has filters (a fixed list of allowed ones), a stable order, and **pagination**: 50 per page by default, 200 at most, with the total count.
-- **Derived figures are worked out in bulk.** A list of sales shows total, paid and outstanding for the whole page in a small, fixed number of database queries, never one query per row. The single-record formulas in §5.2, §6.2 and §7.2 stay the definition. A test checks that the bulk version gives exactly the same answers.
+- **Derived figures are worked out in bulk.** A list of sales shows total, paid and outstanding for the whole page in a small, fixed number of database queries, never one query per row. The single-record formulas in §5.2, §6.2 and §7.2 stay the definition. A test checks that the bulk version gives exactly the same answers. **Naming:** a bulk twin takes a list of ids and returns a dictionary of id to answer, named `<single name>_many` (for example `account_current_balance_many`); a bundle of several figures of one kind of record is named for it (`batch_figures`) and returns a frozen dataclass per id. An id that is not a record of the app is left out of the answer; an app that cannot tell whether a record exists (finance, for a sale id) answers every id and gives zero when nothing is found. A repeated id counts once, and an empty list asks nothing and costs no query. A test counts the queries and requires the same number for 1 record and for 20.
 - A selector returns data from its own app only. Other apps and pages call the selector, never the tables (§1.2).
 - The minimum set is one list and one detail per main record: customers, products, batches (with live, quarantined and available), sales (with items, returns, adjustments and payments), customer opening balances (with their payments), financial accounts (with balance), transactions, expenses, transfers, mortality, quarantine events, and the audit log. Exact names are decided when each is built.
 
@@ -634,7 +634,8 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
   - **Invariant: must never fall below zero.** Every caller that consumes this figure (`confirm_sale` in `sales`, `quarantine_stock` and `record_mortality` here) validates against it, under a row lock, before writing.
 - **`quarantine_remaining(start_event)`** (birds still in quarantine from one incident) = `start_event.quantity − SUM(quantity of the RELEASE, DIED and VOID events whose origin is start_event)`. Never below zero.
 - **Quarantine totals** (reporting): `total_quarantined = SUM(START) − SUM(VOID)`, `total_released = SUM(RELEASE)`, `total_died_in_quarantine = SUM(DIED)`.
-- **`mortality_rate`** = `SUM(mortality_record.quantity for POSTED records of the batch) / batch.initial_quantity` — reporting only, never used in a validation path. Voided mortality records are ignored.
+- **`mortality_rate`** = `SUM(mortality_record.quantity for POSTED records of the batch) / batch.initial_quantity` — reporting only, never used in a validation path. Voided mortality records are ignored. It is a fraction, not a percentage (`0.0125` means 1.25%), rounded half up to 4 decimal places. Deaths from quarantine count, because they are mortality records too.
+- **Bulk versions** (`farm/selectors.py`, §1.3.2): `batch_figures(batch_ids)` gives `live_quantity`, `quarantined_quantity`, `available_quantity` and `mortality_rate` for every batch asked for, in four queries (`BatchFigures`); `quarantine_totals(batch_id)` and `quarantine_totals_many(batch_ids)` give the three quarantine totals above (`QuarantineTotals`); `quarantine_remaining_many(start_event_ids)` gives `quarantine_remaining` for a list of incidents.
 
 ### 5.3 Services (`farm/services.py`)
 
@@ -1109,6 +1110,7 @@ Transfers move money between the business's own accounts — they are never reve
 ### 7.2 Derived Properties (not stored)
 
 - **`account_current_balance`** = `opening_balance + SUM(amount for transaction in account.transactions where direction == IN) − SUM(amount for transaction in account.transactions where direction == OUT)`. This counts every transaction, including voided ones and their `REVERSAL` rows, which cancel each other out.
+- **Bulk versions** (`finance/selectors.py`, §1.3.2): `account_current_balance_many(account_ids)` (two queries), `sale_payment_totals_many(sale_ids)` (one query; money received and paid back as `SalePaymentTotals`, the two figures `sales` needs for every sale on a page) and `opening_balance_amount_paid_many(opening_balance_ids)` (one query).
 - **No overdraft:** a new refund, expense or transfer is refused if it would take the balance below zero (§2.4.7). Only a void can cause a negative balance, and the integrity check reports it as a warning.
 
 ### 7.3 Services (`finance/services.py`)
