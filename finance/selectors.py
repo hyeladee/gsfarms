@@ -5,6 +5,7 @@ Read-only: no transaction, no audit entry, no permission check.
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from django.db.models.functions import Coalesce
 
 from common.errors import NotFound
 from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
+from finance.shapes import SalePaymentTotals
 
 _MONEY = DecimalField(max_digits=20, decimal_places=2)
 _ZERO = Decimal("0.00")
@@ -86,6 +88,96 @@ def _posted_total(sale_id: int, payment_type: str) -> Decimal:
     return Payment.objects.filter(
         sale_id=sale_id, type=payment_type, status=Payment.Status.POSTED
     ).aggregate(total=Coalesce(Sum("amount"), _ZERO, output_field=_MONEY))["total"]
+
+
+# --- Bulk versions (§1.3.2) ---------------------------------------------------
+# Each answers for a whole page of records in a fixed number of queries. The
+# single-record functions above stay the definition, and a test checks that
+# these give exactly the same answers.
+
+
+def account_current_balance_many(account_ids: Iterable[int]) -> dict[int, Decimal]:
+    """
+    The balance of every account asked for, in two queries. An id that is not
+    an account is left out (the single version raises NotFound).
+    """
+    opening = dict(
+        FinancialAccount.objects.filter(pk__in=set(account_ids)).values_list(
+            "pk", "opening_balance"
+        )
+    )
+    rows = (
+        FinancialTransaction.objects.filter(account_id__in=opening)
+        .values("account_id")
+        .order_by()
+        .annotate(
+            money_in=Coalesce(
+                Sum("amount", filter=Q(direction=FinancialTransaction.Direction.IN)),
+                _ZERO,
+                output_field=_MONEY,
+            ),
+            money_out=Coalesce(
+                Sum("amount", filter=Q(direction=FinancialTransaction.Direction.OUT)),
+                _ZERO,
+                output_field=_MONEY,
+            ),
+        )
+    )
+    moved = {row["account_id"]: row["money_in"] - row["money_out"] for row in rows}
+    return {pk: start + moved.get(pk, _ZERO) for pk, start in opening.items()}
+
+
+def sale_payment_totals_many(sale_ids: Iterable[int]) -> dict[int, SalePaymentTotals]:
+    """
+    Money received and paid back for every sale asked for, in one query. Every
+    id gets an answer, zeros when the sale has no payments: this app does not
+    know which sales exist.
+    """
+    ids = set(sale_ids)
+    rows = (
+        Payment.objects.filter(sale_id__in=ids, status=Payment.Status.POSTED)
+        .values("sale_id")
+        .order_by()
+        .annotate(
+            paid=Coalesce(
+                Sum("amount", filter=Q(type=Payment.Type.PAYMENT)),
+                _ZERO,
+                output_field=_MONEY,
+            ),
+            refunded=Coalesce(
+                Sum("amount", filter=Q(type=Payment.Type.REFUND)),
+                _ZERO,
+                output_field=_MONEY,
+            ),
+        )
+    )
+    found = {
+        row["sale_id"]: SalePaymentTotals(paid=row["paid"], refunded=row["refunded"])
+        for row in rows
+    }
+    return {pk: found.get(pk, SalePaymentTotals(_ZERO, _ZERO)) for pk in ids}
+
+
+def opening_balance_amount_paid_many(
+    opening_balance_ids: Iterable[int],
+) -> dict[int, Decimal]:
+    """
+    Money received toward every opening balance asked for, in one query. Every
+    id gets an answer, zero when nothing was paid.
+    """
+    ids = set(opening_balance_ids)
+    rows = (
+        Payment.objects.filter(
+            opening_balance_id__in=ids,
+            type=Payment.Type.PAYMENT,
+            status=Payment.Status.POSTED,
+        )
+        .values("opening_balance_id")
+        .order_by()
+        .annotate(total=Coalesce(Sum("amount"), _ZERO, output_field=_MONEY))
+    )
+    found = {row["opening_balance_id"]: row["total"] for row in rows}
+    return {pk: found.get(pk, _ZERO) for pk in ids}
 
 
 def account_lowest_balance_since(account_id: int, since: date) -> Decimal:

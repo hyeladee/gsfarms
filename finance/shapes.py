@@ -1,6 +1,7 @@
 """Named shapes for service inputs (architecture doc §1.3.3)."""
 
 import datetime
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypedDict
 
@@ -15,3 +16,11 @@ class AccountChanges(TypedDict, total=False):
     is_active: bool
     opening_balance: Decimal
     opening_date: datetime.date
+
+
+@dataclass(frozen=True)
+class SalePaymentTotals:
+    """Money received and paid back on one sale (§6.2), POSTED payments only."""
+
+    paid: Decimal
+    refunded: Decimal

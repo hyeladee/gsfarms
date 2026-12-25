@@ -1,6 +1,7 @@
 """Named shapes for service inputs (architecture doc §1.3.3)."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TypedDict
 
 
@@ -19,3 +20,17 @@ class CustomerChanges(TypedDict, total=False):
     email: str | None
     address: str
     notes: str
+
+
+@dataclass(frozen=True)
+class CustomerFigures:
+    """The derived figures of one customer (§4.2), for a list or detail screen."""
+
+    customer_id: int
+    total_purchases: Decimal  # value of CONFIRMED sales after refunds and adjustments
+    total_paid: Decimal  # money received minus money refunded on those sales
+    sales_balance: Decimal  # total_purchases - total_paid
+    opening_owed: Decimal  # POSTED opening balances
+    opening_paid: Decimal
+    opening_balance: Decimal  # opening_owed - opening_paid
+    outstanding_balance: Decimal  # sales_balance + opening_balance

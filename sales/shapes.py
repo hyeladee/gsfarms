@@ -43,3 +43,45 @@ class ReturnLine:
 
     sale_item_id: int
     quantity: int
+
+
+@dataclass(frozen=True)
+class SaleFigures:
+    """All the derived figures of one sale (§6.2), for a list screen."""
+
+    sale_id: int
+    subtotal: Decimal
+    total: Decimal
+    amount_paid: Decimal
+    amount_refunded: Decimal
+    net_paid: Decimal
+    amount_adjusted: Decimal
+    effective_total: Decimal
+    outstanding_balance: Decimal
+    payment_status: str  # UNPAID, PARTIAL, PAID, CLEARED or NOT_APPLICABLE
+    refund_status: str  # NONE, PARTIAL or FULL
+    return_status: str  # NONE, PARTIAL or FULL
+
+
+@dataclass(frozen=True)
+class OpeningBalanceFigures:
+    """The derived figures of one opening balance (§6.2)."""
+
+    opening_balance_id: int
+    amount: Decimal
+    amount_paid: Decimal
+    outstanding_balance: Decimal
+    payment_status: str  # UNPAID, PARTIAL, PAID or NOT_APPLICABLE
+
+
+@dataclass(frozen=True)
+class CustomerSalesTotals:
+    """
+    What `crm` needs to work out a customer's figures (§4.2): the sums over the
+    customer's CONFIRMED sales and POSTED opening balances.
+    """
+
+    total_purchases: Decimal  # SUM(effective_total)
+    total_paid: Decimal  # SUM(net_paid)
+    opening_owed: Decimal  # SUM(amount of POSTED opening balances)
+    opening_paid: Decimal  # SUM(amount_paid of those)
