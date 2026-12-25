@@ -500,6 +500,8 @@ Relationship: `Customer 1 ─── N Sale` (FK lives on `sales.Sale`).
 - **`opening_owed`** = `SUM(amount of the customer's POSTED opening balances)` and **`opening_paid`** = `SUM(amount_paid of those opening balances)` (§6.2). An opening balance is what the customer already owed on the day of the move from Excel. It is not a purchase, so it is kept out of `total_purchases` and `total_paid`.
 - **The customer's `outstanding_balance`** therefore = `(total_purchases − total_paid) + (opening_owed − opening_paid)`, which is the sum of every sale's `outstanding_balance` plus every opening balance's `outstanding_balance`.
 
+**Selectors** (`crm/selectors.py`, §1.3.2): `customer_figures(customer_id)` gives all of the above as one `CustomerFigures` (`total_purchases`, `total_paid`, `sales_balance`, `opening_owed`, `opening_paid`, `opening_balance`, `outstanding_balance`; `NotFound` for an unknown customer), and `customer_figures_many(customer_ids)` gives them for a whole page of customers in at most ten queries; an id that is not a customer is left out. Both take the four sums from `sales.selectors.customer_sales_totals` / `customer_sales_totals_many` (§6.2) and only apply the formulas.
+
 `crm` never queries `sales`/`finance` tables directly to compute these — it calls into `sales.selectors` (§6.2), which is what keeps the "no cross-app direct model access" rule intact for reads as well as writes.
 
 ### 4.3 Services (`crm/services.py`)
