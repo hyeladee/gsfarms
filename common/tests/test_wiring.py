@@ -349,7 +349,7 @@ class EveryServiceChecksPermissionTests(SimpleTestCase):
 class InternalFunctionsStayInternalTests(SimpleTestCase):
     def test_only_the_named_services_import_internal_functions(self):
         problems = []
-        for app in APPS + ["web"]:
+        for app in APPS + ["web", "ops"]:
             for path in sorted((ROOT / app).rglob("*.py")):
                 if not _is_exempt(path):
                     problems += _internal_import_problems(path, _parse(path))

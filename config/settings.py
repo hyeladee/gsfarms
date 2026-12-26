@@ -79,6 +79,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # Defined apps
     "web.apps.WebConfig",
+    "ops.apps.OpsConfig",
     "users.apps.UsersConfig",
     "audit.apps.AuditConfig",
     "crm.apps.CrmConfig",

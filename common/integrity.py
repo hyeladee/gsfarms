@@ -2,7 +2,7 @@
 Shared pieces of the integrity check (architecture doc §2.4.8).
 
 Each app finds its own problems (`<app>.selectors.integrity_problems()`), and
-the `check_integrity` command in `web` collects them. This module holds only
+the `check_integrity` command in `ops` collects them. This module holds only
 plain data and helpers, so every app can use it.
 """
 
