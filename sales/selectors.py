@@ -11,6 +11,7 @@ from decimal import Decimal
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
 from django.db.models.functions import Coalesce
 
+from common.integrity import IntegrityProblem
 from finance.selectors import (
     opening_balance_amount_paid,
     opening_balance_amount_paid_many,
@@ -444,3 +445,14 @@ def customer_sales_totals_many(
         row[2] += figures.amount
         row[3] += figures.amount_paid
     return {pk: CustomerSalesTotals(*row) for pk, row in sums.items()}
+
+
+def integrity_problems() -> list[IntegrityProblem]:
+    """
+    Every fact of §2.4.4 about the sales tables that the data breaks (§2.4.8).
+    Read-only. The checks live in sales/integrity.py, which uses this module,
+    so it is imported only when asked for.
+    """
+    from sales.integrity import find_problems
+
+    return find_problems()

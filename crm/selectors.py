@@ -8,7 +8,9 @@ Customer list and search selectors come later.
 
 from collections.abc import Iterable
 
+from audit.selectors import audit_actions
 from common.errors import NotFound
+from common.integrity import IntegrityProblem, audit_gaps
 from crm.models import Customer
 from crm.shapes import CustomerFigures
 from sales import selectors as sales_selectors
@@ -56,3 +58,13 @@ def customer_figures_many(customer_ids: Iterable[int]) -> dict[int, CustomerFigu
     ids = set(Customer.objects.filter(pk__in=set(customer_ids)).values_list("pk", flat=True))
     totals = sales_selectors.customer_sales_totals_many(ids)
     return {pk: _figures(pk, totals[pk]) for pk in ids}
+
+
+def integrity_problems() -> list[IntegrityProblem]:
+    """Every customer has a CREATE audit entry (§2.4.4 and §2.4.8)."""
+    return audit_gaps(
+        "CUSTOMER",
+        list(Customer.objects.values_list("pk", flat=True)),
+        [],
+        audit_actions("CUSTOMER"),
+    )
