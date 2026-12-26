@@ -1441,6 +1441,8 @@ The system is correct when this sequence works end-to-end, across every app boun
 
 At that point the system enforces real business invariants end-to-end — not just CRUD forms wired to a database.
 
+**Where this test lives (step 25).** `web/tests/test_acceptance.py` runs steps 1 to 41 in order through the services, checks every figure in brackets, checks each refused step for its error type and code and for writing nothing, and checks that each success wrote an audit entry. It adds a short block of extra refusals next to these steps (payments, refunds, returns and adjustments on a draft or cancelled sale, a batch that stopped being active, a return with a linked adjustment, a refund dated before the money arrived). The revenue and expense *reports* named in steps 12, 22, 23, 29, 33, 35, 37 and 41 do not exist as code yet, so the test checks the ledger entries behind them; add the report checks when the reports are built. Three more files in `web/tests/` sit beside it: `test_permissions.py` (reads the §3.4.5 table from this document and checks every service for every role and every pair of roles), `test_formulas.py` (every derived figure in a `selectors.py` is listed with the test that pins its hand-worked numbers, and a new figure with no entry fails) and `test_random_sequence.py` (a seeded random run of valid and invalid operations; a short run is part of every test run, and `GSF_RANDOM_SEEDS` and `GSF_RANDOM_OPS` make it longer, with a failure printing the seed and step).
+
 ---
 
 ## 11. Recommended Build Order
