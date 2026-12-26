@@ -79,7 +79,7 @@ WATCHED = (
 
 
 class Acceptance(TestCase):
-    """§10 as one story. Run it with: manage.py test web.tests.test_acceptance"""
+    """§10 as one story. Run it with: manage.py test ops.tests.test_acceptance"""
 
     # --- helpers -----------------------------------------------------------
 

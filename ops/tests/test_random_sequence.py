@@ -10,7 +10,7 @@ invariants must hold, and at the end `check_integrity` must find no problem.
 A failure prints the seed and the step, so it can be replayed:
 
     GSF_RANDOM_SEEDS=1 GSF_RANDOM_START=17 GSF_RANDOM_OPS=60 \\
-        python manage.py test web.tests.test_random_sequence
+        python manage.py test ops.tests.test_random_sequence
 
 The normal run is short. For a long run, set GSF_RANDOM_SEEDS (how many seeds)
 and GSF_RANDOM_OPS (operations per seed) higher, for example 200 and 400.

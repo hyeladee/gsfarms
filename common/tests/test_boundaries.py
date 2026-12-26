@@ -13,7 +13,7 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 ROOT = Path(__file__).resolve().parents[2]
-APPS = {"users", "audit", "crm", "farm", "sales", "finance", "web"}
+APPS = {"users", "audit", "crm", "farm", "sales", "finance", "web", "ops"}
 DOORS = {"services", "selectors", "shapes"}
 
 
@@ -76,6 +76,43 @@ class OnePublicDoorTests(SimpleTestCase):
                     self.assertEqual(_door_breaks(scratch, "sales"), [])
                 finally:
                     scratch.unlink()
+
+
+class CommonStaysAtTheBottomTests(SimpleTestCase):
+    """
+    `common` is shared by every app, so it sits below all of them: it imports
+    no app at all (architecture doc §1.2). Anything that must know several
+    apps belongs in `ops`.
+    """
+
+    def test_common_imports_no_app(self):
+        breaks = []
+        for path in sorted((ROOT / "common").rglob("*.py")):
+            if _is_exempt(path):
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    targets = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    targets = [node.module]
+                else:
+                    continue
+                breaks += [
+                    f"{path.relative_to(ROOT)}: imports {t}"
+                    for t in targets
+                    if t.split(".")[0] in APPS
+                ]
+        self.assertEqual(breaks, [])
+
+    def test_the_check_itself_would_notice(self):
+        scratch = ROOT / "common" / "_scratch_probe.py"
+        scratch.write_text("from crm.selectors import customer_exists\n", encoding="utf-8")
+        try:
+            tree = ast.parse(scratch.read_text(encoding="utf-8"))
+            found = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module.split(".")[0] in APPS]
+            self.assertEqual(len(found), 1)
+        finally:
+            scratch.unlink()
 
 
 class SelectorsStayBelowServicesTests(SimpleTestCase):

@@ -1,6 +1,6 @@
 from django.db import models
 from django.db.models.functions import Lower
-from django.contrib.auth.models import AbstractUser, UserManager
+from django.contrib.auth.models import AbstractUser, Group, UserManager
 
 
 class LowerCaseUserManager(UserManager):
@@ -54,3 +54,17 @@ class User(AbstractUser):
                 name="users_user_email_not_blank",
             ),
         ]
+
+
+class Role(Group):
+    """
+    A role is a Django Group (users/roles.py). This proxy adds no table and no
+    column: it only lets the admin site list the roles under "Users" instead of
+    under "Authentication and Authorization". No other code uses it; services,
+    `setup_roles` and permission checks keep working with `Group`.
+    """
+
+    class Meta:
+        proxy = True
+        verbose_name = "role"
+        verbose_name_plural = "roles"
