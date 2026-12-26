@@ -24,3 +24,13 @@ class SalePaymentTotals:
 
     paid: Decimal
     refunded: Decimal
+
+
+@dataclass(frozen=True)
+class PaymentDate:
+    """Where and when one payment was made, for the integrity check of `sales`."""
+
+    payment_id: int
+    sale_id: int | None
+    opening_balance_id: int | None
+    date: datetime.date

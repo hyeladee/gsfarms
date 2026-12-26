@@ -8,10 +8,11 @@ figure is defined here, once (§2.1, principle 3).
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Case, F, IntegerField, Q, Sum, When
+from django.db.models import Case, Count, F, IntegerField, Q, Sum, When
 from django.db.models.functions import Coalesce
 
 from common.errors import NotFound
+from common.integrity import IntegrityProblem
 from farm.models import Batch, BirdMovement, MortalityRecord, Product, QuarantineEvent
 from farm.shapes import BatchFigures, BatchInfo, ProductInfo, QuarantineTotals
 
@@ -232,3 +233,28 @@ def quarantine_remaining_many(start_event_ids: Iterable[int]) -> dict[int, int]:
     )
     left = _sum_by(QuarantineEvent.objects.filter(origin_id__in=starts), "origin_id", "quantity")
     return {pk: quantity - left.get(pk, 0) for pk, quantity in starts.items()}
+
+
+def movement_counts(movement_type: str) -> dict[int, int]:
+    """
+    {reference_id: number of movements of that type} in one query, for the
+    integrity check of `sales` (a confirmed sale has one SALE movement per item).
+    """
+    rows = (
+        BirdMovement.objects.filter(type=movement_type, reference_id__isnull=False)
+        .values("reference_id")
+        .order_by()
+        .annotate(n=Count("pk"))
+    )
+    return {row["reference_id"]: row["n"] for row in rows}
+
+
+def integrity_problems() -> list[IntegrityProblem]:
+    """
+    Every fact of §2.4.4 about the farm tables that the data breaks (§2.4.8).
+    Read-only. The checks live in farm/integrity.py, which uses this module, so
+    it is imported only when asked for.
+    """
+    from farm.integrity import find_problems
+
+    return find_problems()

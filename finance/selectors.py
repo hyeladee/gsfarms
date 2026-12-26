@@ -13,8 +13,9 @@ from django.db.models import DecimalField, Q, Sum
 from django.db.models.functions import Coalesce
 
 from common.errors import NotFound
+from common.integrity import IntegrityProblem
 from finance.models import FinancialAccount, FinancialTransaction, Payment, PeriodLock
-from finance.shapes import SalePaymentTotals
+from finance.shapes import PaymentDate, SalePaymentTotals
 
 _MONEY = DecimalField(max_digits=20, decimal_places=2)
 _ZERO = Decimal("0.00")
@@ -240,3 +241,22 @@ def _lowest_running_total(
         total += by_day[day]
         lowest = min(lowest, total)
     return lowest
+
+
+def payment_dates() -> list[PaymentDate]:
+    """Every payment and refund with its target and date, for the integrity check."""
+    rows = Payment.objects.values_list(
+        "pk", "sale_id", "opening_balance_id", "financial_transaction__date"
+    )
+    return [PaymentDate(*row) for row in rows]
+
+
+def integrity_problems() -> list[IntegrityProblem]:
+    """
+    Every fact of §2.4.4 about the finance tables that the data breaks (§2.4.8).
+    Read-only. The checks live in finance/integrity.py, which uses this module,
+    so it is imported only when asked for.
+    """
+    from finance.integrity import find_problems
+
+    return find_problems()
