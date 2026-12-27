@@ -23,9 +23,19 @@ from common.forms import add_service_error
 
 
 class ScreenMixin(PermissionRequiredMixin):
-    """Set `permission_required`. A signed-in user who lacks it gets the 403 page."""
+    """
+    Set `permission_required`. A signed-in user who lacks it gets the 403 page.
+    A `NotFound` raised anywhere in the screen (a selector, a service) becomes
+    the 404 page, so a screen never has to catch it for a missing record.
+    """
 
     raise_exception = True
+
+    def dispatch(self, request, *args, **kwargs):
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except NotFound as error:
+            raise Http404(error.message) from error
 
 
 class ServiceFormView(ScreenMixin, FormView):
@@ -48,9 +58,17 @@ class ServiceFormView(ScreenMixin, FormView):
     def get_success_message(self, result) -> str:
         return self.success_message
 
+    def get_cancel_url(self) -> str | None:
+        """Where the Cancel link goes. None means no link."""
+        return None
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context.update(title=self.title, submit_label=self.submit_label)
+        context.update(
+            title=self.title,
+            submit_label=self.submit_label,
+            cancel_url=self.get_cancel_url(),
+        )
         return context
 
     def form_valid(self, form):

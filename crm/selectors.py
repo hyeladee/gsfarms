@@ -3,22 +3,67 @@ Reading customer data (architecture doc §1.3.2).
 
 Read-only: no transaction, no audit entry, no permission check. This is the
 door other apps use to look at customers, so they never import crm.models.
-Customer list and search selectors come later.
 """
 
 from collections.abc import Iterable
 
+from django.db.models import Q
+from django.db.models.functions import Lower
+
 from audit.selectors import audit_actions
 from common.errors import NotFound
 from common.integrity import IntegrityProblem, audit_gaps
+from common.pagination import DEFAULT_PAGE_SIZE, Page, make_page
 from crm.models import Customer
-from crm.shapes import CustomerFigures
+from crm.shapes import CustomerFigures, CustomerInfo, CustomerRow
 from sales import selectors as sales_selectors
 from sales.shapes import CustomerSalesTotals
 
 
 def customer_exists(customer_id: int) -> bool:
     return Customer.objects.filter(pk=customer_id).exists()
+
+
+def customer_list(
+    search: str = "", page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> Page[CustomerRow]:
+    """
+    One page of customers, by name (then id). `search` matches part of the
+    name, phone or email, ignoring capitals. A phone typed the local way
+    (08012345678) also finds the stored +2348012345678.
+    """
+    customers = Customer.objects.all()
+    term = (search or "").strip()
+    if term:
+        match = Q(name__icontains=term) | Q(email__icontains=term) | Q(phone__icontains=term)
+        digits = term.replace(" ", "").replace("-", "")
+        if digits.isdigit() and digits.startswith("0"):
+            match |= Q(phone__icontains=digits[1:])
+        customers = customers.filter(match)
+    customers = customers.order_by(Lower("name"), "pk")
+    return make_page(
+        customers,
+        page,
+        page_size,
+        lambda c: CustomerRow(id=c.pk, name=c.name, phone=c.phone, email=c.email),
+    )
+
+
+def get_customer(customer_id: int) -> CustomerInfo:
+    """One customer. Raises NotFound if there is no such customer."""
+    customer = Customer.objects.filter(pk=customer_id).first()
+    if customer is None:
+        raise NotFound("Customer", customer_id)
+    return CustomerInfo(
+        id=customer.pk,
+        name=customer.name,
+        phone=customer.phone,
+        email=customer.email,
+        address=customer.address,
+        notes=customer.notes,
+        created_at=customer.created_at,
+        updated_at=customer.updated_at,
+    )
 
 
 def _figures(customer_id: int, totals: CustomerSalesTotals) -> CustomerFigures:

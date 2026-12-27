@@ -21,7 +21,9 @@ from django.urls import include, path
 
 from common.errors import Conflict, NotFound, ValidationFailed
 from common.forms import DateField, MoneyField, ReasonField, RequestKeyForm
-from common.views import ServiceActionView, ServiceFormView
+from django.views.generic import TemplateView
+
+from common.views import ScreenMixin, ServiceActionView, ServiceFormView
 from config.urls import urlpatterns as project_urls
 from users.models import User
 
@@ -60,6 +62,20 @@ class PayView(ServiceFormView):
         return "/t/done/"
 
 
+class MissingView(ScreenMixin, TemplateView):
+    permission_required = "crm.view_customer"
+    template_name = "index.html"
+
+    def get_context_data(self, **kwargs):
+        _behave()
+        return super().get_context_data(**kwargs)
+
+
+class PayWithCancelView(PayView):
+    def get_cancel_url(self):
+        return "/t/done/"
+
+
 class VoidView(ServiceActionView):
     permission_required = "crm.view_customer"
     form_class = ReasonForm
@@ -95,6 +111,8 @@ urlpatterns = project_urls + [
     path("t/pay/", PayView.as_view()),
     path("t/void/", VoidView.as_view()),
     path("t/confirm/", ConfirmView.as_view()),
+    path("t/missing/", MissingView.as_view()),
+    path("t/pay-cancel/", PayWithCancelView.as_view()),
     path("t/done/", done),
 ]
 
@@ -249,6 +267,19 @@ class ActionButtonTests(ScreenTestCase):
         self.client.force_login(self.allowed)
         BEHAVIOUR["raise"] = NotFound("Sale", 3)
         self.assertEqual(self.client.post("/t/confirm/").status_code, 404)
+
+
+class NotFoundAnywhereTests(ScreenTestCase):
+    def test_a_missing_record_found_while_the_page_opens_is_a_404_not_a_server_error(self):
+        self.client.force_login(self.allowed)
+        BEHAVIOUR["raise"] = NotFound("Sale", 9)
+        response = self.client.get("/t/missing/")
+        self.assertContains(response, "not found", status_code=404)
+
+    def test_the_cancel_link_is_shown_only_when_the_screen_gives_one(self):
+        self.client.force_login(self.allowed)
+        self.assertNotContains(self.client.get("/t/pay/"), "Cancel")
+        self.assertContains(self.client.get("/t/pay-cancel/"), 'href="/t/done/">Cancel</a>')
 
 
 class FieldTests(SimpleTestCase):

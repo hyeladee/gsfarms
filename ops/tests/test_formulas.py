@@ -68,6 +68,8 @@ FIGURES = (
 )
 
 NOT_FIGURES = {
+    "crm.customer_list": "a filtered, paged list of rows",
+    "crm.get_customer": "a lookup",
     "farm.return_quarantine_start": "finds a record",
     "farm.movement_counts": "counts rows for the integrity check",
     "farm.get_product": "a lookup",

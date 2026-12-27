@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% load screen_tags %}
+{% block title %}{{ customer.name }} · GS Farms{% endblock %}
+{% block content %}
+<div class="mb-4 flex items-center justify-between gap-3">
+    <h1 class="mb-0">{{ customer.name }}</h1>
+    {% if can_edit %}<a href="{% url 'crm:customer_edit' customer.id %}" class="btn-secondary">Edit</a>{% endif %}
+</div>
+<section class="card mb-4">
+    <h2>Contact</h2>
+    <dl class="grid gap-2 sm:grid-cols-2">
+        <div><dt class="text-sm text-gray-600">Phone</dt><dd>{{ customer.phone|default:"none" }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Email</dt><dd>{{ customer.email|default:"none" }}</dd></div>
+        <div class="sm:col-span-2"><dt class="text-sm text-gray-600">Address</dt><dd>{{ customer.address|default:"none"|linebreaksbr }}</dd></div>
+        <div class="sm:col-span-2"><dt class="text-sm text-gray-600">Notes</dt><dd>{{ customer.notes|default:"none"|linebreaksbr }}</dd></div>
+    </dl>
+</section>
+<section class="card mb-4">
+    <h2>Money</h2>
+    <p class="mb-3 text-2xl font-semibold {% if figures.outstanding_balance > 0 %}text-red-700{% endif %}">
+        {% if figures.outstanding_balance > 0 %}Owes {{ figures.outstanding_balance|naira }}{% else %}Nothing owed{% endif %}
+    </p>
+    <dl class="grid gap-2 sm:grid-cols-2">
+        <div><dt class="text-sm text-gray-600">Bought (after refunds and adjustments)</dt><dd>{{ figures.total_purchases|naira }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Paid (after refunds)</dt><dd>{{ figures.total_paid|naira }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Owed on sales</dt><dd>{{ figures.sales_balance|naira }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Owed from before the system</dt><dd>{{ figures.opening_balance|naira }} <span class="text-sm text-gray-600">({{ figures.opening_paid|naira }} of {{ figures.opening_owed|naira }} paid)</span></dd></div>
+    </dl>
+</section>
+<p><a href="{% url 'crm:customer_list' %}">Back to customers</a></p>
+{% endblock %}

@@ -1,6 +1,7 @@
 """Named shapes for service inputs (architecture doc §1.3.3)."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import TypedDict
 
@@ -34,3 +35,27 @@ class CustomerFigures:
     opening_paid: Decimal
     opening_balance: Decimal  # opening_owed - opening_paid
     outstanding_balance: Decimal  # sales_balance + opening_balance
+
+
+@dataclass(frozen=True)
+class CustomerRow:
+    """One line of the customer list."""
+
+    id: int
+    name: str
+    phone: str | None
+    email: str | None
+
+
+@dataclass(frozen=True)
+class CustomerInfo:
+    """Everything stored about one customer (no derived figures, see CustomerFigures)."""
+
+    id: int
+    name: str
+    phone: str | None
+    email: str | None
+    address: str
+    notes: str
+    created_at: datetime
+    updated_at: datetime
