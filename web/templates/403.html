@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}403 · GS Farms{% endblock %}
+{% block content %}
+<h1>You are not allowed to open this page.</h1>
+<p>Your role does not include it. If you need it, ask your Admin.</p>
+<p class="mt-4"><a class="btn-secondary" href="{% url 'web:home' %}">Back to the home page</a></p>
+{% endblock %}

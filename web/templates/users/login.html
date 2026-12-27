@@ -1,5 +1,4 @@
 {% extends "base.html" %} {% block content %}
-{% for message in messages %}<p>{{ message }}</p>{% endfor %}
 <form method="post">
     {% csrf_token %} {{ form }}
     <button type="submit">Login</button>

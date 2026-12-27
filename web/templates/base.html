@@ -4,14 +4,43 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>{% block title %}GreenSalt Farms{% endblock %}</title>
-        
+        <title>{% block title %}GS Farms{% endblock %}</title>
         <link rel="stylesheet" href="{% static 'css/tailwind-styles.css' %}" />
-
     </head>
-    <body>
-        <header></header>
-        <main>{% block content %} {% endblock %}</main>
-        <footer></footer>
+    <body class="min-h-screen">
+        <header class="bg-green-900 text-white">
+            <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+                <a href="{% url 'web:home' %}" class="text-lg font-semibold text-white no-underline">GS Farms</a>
+                {% if user.is_authenticated %}
+                <div class="flex items-center gap-3 text-sm">
+                    <span class="hidden sm:inline">{{ user.get_full_name|default:user.username }}</span>
+                    <a href="{% url 'users:password_change' %}" class="text-white">Password</a>
+                    <form method="post" action="{% url 'users:logout' %}">
+                        {% csrf_token %}
+                        <button type="submit" class="underline">Sign out</button>
+                    </form>
+                </div>
+                {% endif %}
+            </div>
+            {% if nav_items %}
+            <nav aria-label="Main" class="bg-green-800">
+                <ul class="mx-auto flex max-w-5xl gap-1 overflow-x-auto px-2 py-1 text-sm">
+                    {% for item in nav_items %}
+                    <li><a href="{{ item.url }}" class="block whitespace-nowrap rounded px-3 py-2 text-white no-underline hover:bg-green-700">{{ item.label }}</a></li>
+                    {% endfor %}
+                </ul>
+            </nav>
+            {% endif %}
+        </header>
+        <main class="mx-auto max-w-5xl px-4 py-6">
+            {% if messages %}
+            <div class="mb-4 space-y-2" role="status">
+                {% for message in messages %}
+                <p class="rounded-md border px-4 py-3 {% if message.level_tag == 'success' %}border-green-300 bg-green-50 text-green-900{% elif message.level_tag == 'error' %}border-red-300 bg-red-50 text-red-900{% elif message.level_tag == 'warning' %}border-amber-300 bg-amber-50 text-amber-900{% else %}border-sky-300 bg-sky-50 text-sky-900{% endif %}">{{ message }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% block content %}{% endblock %}
+        </main>
     </body>
 </html>

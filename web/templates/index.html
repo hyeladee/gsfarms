@@ -1,12 +1,13 @@
-{% extends "base.html" %} {% block content %}
-<h1>Welcome to GreenSalt Farms</h1>
-{% if user.is_authenticated %}
-<form method="post" action="{% url 'users:logout' %}">
-    {% csrf_token %}
-    <button type="submit">Logout</button>
-</form>
+{% extends "base.html" %}
+{% block content %}
+<h1>Welcome, {{ user.get_full_name|default:user.username }}</h1>
+{% if nav_items %}
+<ul class="grid gap-3 sm:grid-cols-2">
+    {% for item in nav_items %}
+    <li class="card"><a href="{{ item.url }}" class="text-lg font-medium">{{ item.label }}</a></li>
+    {% endfor %}
+</ul>
 {% else %}
-<form method="get" action="{% url 'users:login' %}">
-    <button type="submit">Login</button>
-</form>
-{% endif %} {% endblock %}
+<p class="card">There is nothing to open here yet. If you expected something, ask your Admin which role you need.</p>
+{% endif %}
+{% endblock %}
