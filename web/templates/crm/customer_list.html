@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% load screen_tags %}
+{% block title %}Customers · GS Farms{% endblock %}
+{% block content %}
+<div class="mb-4 flex items-center justify-between gap-3">
+    <h1 class="mb-0">Customers</h1>
+    {% if can_add %}<a href="{% url 'crm:customer_new' %}" class="btn">New customer</a>{% endif %}
+</div>
+<form method="get" class="card mb-4 flex gap-2" role="search">
+    <input type="search" name="q" value="{{ search }}" placeholder="Name, phone or email" aria-label="Search customers" />
+    <button type="submit" class="btn-secondary">Search</button>
+</form>
+{% if rows %}
+<ul class="card divide-y divide-gray-200 p-0">
+    {% for row, figures in rows %}
+    <li>
+        <a href="{% url 'crm:customer_detail' row.id %}" class="flex items-center justify-between gap-3 px-4 py-3 no-underline">
+            <span>
+                <span class="block font-medium">{{ row.name }}</span>
+                <span class="block text-sm text-gray-600">{{ row.phone|default:"no phone" }}</span>
+            </span>
+            {% if figures.outstanding_balance > 0 %}
+            <span class="text-right text-red-700">Owes {{ figures.outstanding_balance|naira }}</span>
+            {% else %}
+            <span class="text-right text-sm text-gray-600">Nothing owed</span>
+            {% endif %}
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+<p class="text-sm text-gray-600">{{ page.total }} customer{{ page.total|pluralize }}{% if search %} matching "{{ search }}"{% endif %}. Page {{ page.page }} of {{ page.pages }}.</p>
+<nav class="flex gap-4" aria-label="Pages">
+    {% if page.has_previous %}<a href="?q={{ search|urlencode }}&amp;page={{ page.previous_page }}">Previous</a>{% endif %}
+    {% if page.has_next %}<a href="?q={{ search|urlencode }}&amp;page={{ page.next_page }}">Next</a>{% endif %}
+</nav>
+{% else %}
+<p class="card">{% if search %}No customer matches "{{ search }}".{% else %}There are no customers yet.{% endif %}</p>
+{% endif %}
+{% endblock %}

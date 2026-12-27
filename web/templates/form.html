@@ -18,6 +18,9 @@
         {{ field.errors }}
     </div>
     {% endfor %}
-    <button type="submit" class="btn">{{ submit_label }}</button>
+    <div class="flex items-center gap-4">
+        <button type="submit" class="btn">{{ submit_label }}</button>
+        {% if cancel_url %}<a href="{{ cancel_url }}">Cancel</a>{% endif %}
+    </div>
 </form>
 {% endblock %}
