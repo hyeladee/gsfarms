@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · GS Farms{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<form method="post" class="card max-w-xl" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+    <div class="mb-4 rounded-md border border-red-300 bg-red-50 px-4 py-3 text-red-900" role="alert">
+        {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+    </div>
+    {% endif %}
+    {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+    {% for field in form.visible_fields %}
+    <div>
+        {{ field.label_tag }}
+        {{ field }}
+        {% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}
+        {{ field.errors }}
+    </div>
+    {% endfor %}
+    <button type="submit" class="btn">{{ submit_label }}</button>
+</form>
+{% endblock %}

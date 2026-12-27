@@ -60,6 +60,65 @@ This is a rule about writing, not a limit on how a page is built:
 - None of this changes the rules of §1.1: a view calls one service per user action and never makes a business decision.
 
 
+#### 1.2.1 Shared screen pieces (step 26)
+- **Everything needs a sign-in by default.** Django's `LoginRequiredMiddleware` is on, so a new page is closed until someone marks it open on purpose with `login_not_required`. Only the sign-in, password-reset and invite pages are open (`users/urls.py`). A test lists the open pages and fails if the list changes without the test changing too.
+- **`common/forms.py`** holds the form pieces every screen shares: `MoneyField` (two decimal places, above zero), `DateField` (optional; blank means today), `ReasonField`, `RequestKeyForm` (a hidden `request_key` made fresh each time the form is opened and kept when the form comes back with an error, so a retry cannot post twice, §2.4.6) and `add_service_error` (puts a refusal under its field).
+- **`common/views.py`** holds `ScreenMixin` (the look-permission check, §1.3.4; a refusal is the 403 page), `ServiceFormView` (a form that calls one service: success shows a message and redirects; `ValidationFailed` shows under its field, `Conflict` as a red banner, `NotFound` as the 404 page) and `ServiceActionView` (a button that calls one service by POST only, with an optional reason: confirm, cancel, void). A screen only says which service to call and where to go next, so errors look the same everywhere (§1.3.1).
+- **The menu** (`web/navigation.py`) shows an item only when the user holds its `view_*` permission. Hiding is a convenience; the page and the service still check (§1.1).
+- **The built stylesheet is committed.** Tailwind is built with `npm run tw:minify` into `web/static/css/tailwind-styles.css`, and the Dockerfile does not build it, so every change to a template's classes must be followed by a rebuild and the new file committed. A test fails if the file is empty.
+
+#### 1.2.2 Screen map
+A page is shown only to a user who holds its look-permission (§3.4.6). Every button that changes data calls the one service named, which checks its own permission again. A page may also show a part that needs another app's `view_*` permission (the part is left out when the user lacks it). The pages are added step by step (26b to 26f); a row is built when its step is built.
+
+| Page | Address | Look-permission | Service it calls |
+|---|---|---|---|
+| **crm** (26b) | | | |
+| Customer list and search | `/customers/` | `crm.view_customer` | none (selectors: customer list, `customer_figures_many`) |
+| Customer page (balance, sales, opening balance) | `/customers/<id>/` | `crm.view_customer` | none (`customer_figures`; sales part needs `sales.view_sale`) |
+| New customer | `/customers/new/` | `crm.add_customer` | `create_customer` |
+| Edit customer | `/customers/<id>/edit/` | `crm.change_customer` | `update_customer` |
+| **farm** (26c) | | | |
+| Product list | `/farm/products/` | `farm.view_product` | none |
+| New or edit product, switch active | `/farm/products/new/`, `/farm/products/<id>/edit/` | `farm.add_product`, `farm.change_product` | `create_product`, `update_product` |
+| Batch list | `/farm/batches/` | `farm.view_batch` | none (`batch_figures`) |
+| Batch page (figures, movements, quarantine, mortality) | `/farm/batches/<id>/` | `farm.view_batch` (parts need `view_birdmovement`, `view_quarantineevent`, `view_mortalityrecord`) | none |
+| New batch | `/farm/batches/new/` | `farm.add_batch` | `create_batch` |
+| Change batch status | `/farm/batches/<id>/status/` | `farm.change_batch` | `change_batch_status` |
+| Stock correction | `/farm/batches/<id>/adjust/` | `farm.adjust_stock` | `adjust_stock` |
+| Record mortality (normal or from quarantine) | `/farm/batches/<id>/mortality/` | `farm.record_mortality` | `record_mortality` |
+| Void mortality | `/farm/mortality/<id>/void/` | `farm.void_mortality` | `void_mortality` |
+| Start quarantine | `/farm/batches/<id>/quarantine/` | `farm.quarantine_stock` | `quarantine_stock` |
+| Release quarantine | `/farm/quarantine/<id>/release/` | `farm.release_quarantine` | `release_quarantine` |
+| **sales** (26d) | | | |
+| Sale list | `/sales/` | `sales.view_sale` | none (`sale_figures`) |
+| Sale page (items, returns, adjustments, payments, figures) | `/sales/<id>/` | `sales.view_sale` (parts need `view_saleitem`, `view_salereturn`, `view_saleadjustment`, `finance.view_payment`) | none |
+| New draft sale, edit draft | `/sales/new/`, `/sales/<id>/edit/` | `sales.add_sale`, `sales.change_sale` | `create_draft_sale`, `update_draft_sale` |
+| Add, edit, remove an item | `/sales/<id>/items/...` | `sales.change_sale` | `add_sale_item`, `update_sale_item`, `remove_sale_item` |
+| Confirm, cancel | `/sales/<id>/confirm/`, `/sales/<id>/cancel/` | `sales.confirm_sale`, `sales.cancel_sale` | `confirm_sale`, `cancel_sale` |
+| Record or void a return | `/sales/<id>/return/`, `/sales/returns/<id>/void/` | `sales.record_return`, `sales.void_return` | `record_return`, `void_return` |
+| Record or void an adjustment | `/sales/<id>/adjust/`, `/sales/adjustments/<id>/void/` | `sales.record_adjustment`, `sales.void_adjustment` | `record_sale_adjustment`, `void_sale_adjustment` |
+| Record or void an opening balance | `/sales/opening-balances/new/`, `/sales/opening-balances/<id>/void/` | `sales.record_opening_balance`, `sales.void_opening_balance` | `record_opening_balance`, `void_opening_balance` |
+| **finance** (26e) | | | |
+| Account list (balance) and account page (ledger) | `/finance/accounts/`, `/finance/accounts/<id>/` | `finance.view_financialaccount` (ledger needs `finance.view_financialtransaction`) | none (`account_current_balance_many`) |
+| New, edit, deactivate account | `/finance/accounts/new/`, `.../<id>/edit/`, `.../<id>/deactivate/` | `finance.add_financialaccount`, `finance.change_financialaccount` | `create_financial_account`, `update_financial_account`, `deactivate_financial_account` |
+| Take a payment (sale, or opening balance) | `/finance/sales/<id>/pay/`, `/finance/opening-balances/<id>/pay/` | `finance.add_payment` | `record_customer_payment`, `record_opening_balance_payment` |
+| Refund | `/finance/sales/<id>/refund/` | `finance.record_refund` | `record_refund` |
+| Void a payment or refund | `/finance/payments/<id>/void/` | `finance.void_payment` | `void_payment` |
+| Expense list, new, void | `/finance/expenses/`, `.../new/`, `.../<id>/void/` | `finance.view_expense`, `finance.add_expense`, `finance.void_expense` | `record_expense`, `void_expense` |
+| Transfer list, new, void | `/finance/transfers/`, `.../new/`, `.../<id>/void/` | `finance.view_transfer`, `finance.execute_transfer`, `finance.void_transfer` | `execute_transfer`, `void_transfer` |
+| Lock date | `/finance/lock/` | `finance.view_periodlock`, `finance.set_lock_date` | `set_lock_date` |
+| **users and audit** (26f) | | | |
+| User list and page | `/users/`, `/users/<id>/` | `users.view_user` | none |
+| Invite, edit, resend invite, give or remove a role, deactivate | `/users/new/`, `/users/<id>/...` | `users.manage_users` | `create_user`, `update_user`, `resend_invite`, `assign_user_permissions`, `deactivate_user` |
+| Audit log (filters) | `/audit/` | `audit.view_auditlog` (Admin and Viewer) | none |
+| **web** (26a) | | | |
+| Home (cards for what the user may open) | `/` | any signed-in user | none |
+
+**Negative balances on screen (decided with Dave, 2026-12-26).** A void is never blocked by a balance (§2.4.7), so a void can take an account below zero. The screens make sure no one does it without noticing:
+- **Warning before a void.** On the void pages that can take money out of an account (voiding a payment, voiding a transfer: it takes money from the destination account), the page first shows what the balance of each affected account will be after the void. When any would be below zero, it shows a red warning, and the void goes ahead only when the user presses the confirm button on that page. This is a convenience, not a rule: the service still never refuses. It needs one small read-only function in `finance.selectors` that says what a void takes from each account (named when it is built, step 26e).
+- **A red note** on the account list and the account page whenever the balance is below zero, with the words "balance is below zero".
+- `check_integrity` keeps reporting it as a warning (§2.4.8).
+
 ### 1.3 API Layer (planned for after the V1 demo)
 
 The V1 screens are a demo. The real frontend will be a separate Next.js app, and mobile apps will follow, all talking to this backend through an API. The API is one more adapter in front of the same services (§1.1). It adds no business rules and gives no one a way around a service. Four of the parts below are needed from the first line of service code, because the demo uses them too (§1.3.1 to §1.3.4). Three are built with the API itself (§1.3.5 to §1.3.7).
@@ -111,7 +170,7 @@ Every refusal has a short, stable `code` in lowercase words (for example `insuff
 - **No pydantic.** DRF serializers check the shape of API input, Django forms do it for the demo screens, and the services check the business rules. A fourth checking layer would only repeat them. This can be revisited only if DRF is ever dropped.
 
 #### 1.3.4 Permission to look at data *(needed from day one)*
-- One shared helper in `users` answers "may this user look at this?" from the built-in `view_*` permissions (§3.4.6). The demo views use it through Django's `permission_required`, and the API uses it through a DRF permission class. There is one definition of who may look at what, so the two cannot drift apart.
+- One shared helper answers "may this user look at this?" from the built-in `view_*` permissions (§3.4.6). For the demo screens it is `ScreenMixin` in `common/views.py` (§1.2.1), which uses Django's permission check, and the API uses it through a DRF permission class. (Step 26 put it in `common`, not `users`, because every app's views need it and `common` is the one place all apps may import.) There is one definition of who may look at what, so the two cannot drift apart.
 - `GET /api/v1/me/` returns the user's id, name, roles and the list of permission names they hold (custom ones included), so the frontend can show or hide buttons. This is a convenience only: the services still make every decision (§2.3).
 
 #### 1.3.5 Where the API code lives *(built with the API)*

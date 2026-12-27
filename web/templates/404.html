@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}404 · GS Farms{% endblock %}
+{% block content %}
+<h1>That page or record was not found.</h1>
+<p>Check the address, or go back and try again.</p>
+<p class="mt-4"><a class="btn-secondary" href="{% url 'web:home' %}">Back to the home page</a></p>
+{% endblock %}
