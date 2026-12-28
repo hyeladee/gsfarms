@@ -69,7 +69,7 @@ This is a rule about writing, not a limit on how a page is built:
 - **The built stylesheet is committed.** Tailwind is built with `npm run tw:minify` into `web/static/css/tailwind-styles.css`, and the Dockerfile does not build it, so every change to a template's classes must be followed by a rebuild and the new file committed. A test fails if the file is empty.
 
 #### 1.2.2 Screen map
-A page is shown only to a user who holds its look-permission (§3.4.6). The customer screens (26b) are built; the customer page shows the money figures only, and its list of sales is added with the sales screens (26d). A customer form carries no `request_key`, because customers are protected from duplicates by their unique phone and email (§2.4.6); only the create forms of the services listed in §2.4.6 carry one. Every button that changes data calls the one service named, which checks its own permission again. A page may also show a part that needs another app's `view_*` permission (the part is left out when the user lacks it). The pages are added step by step (26b to 26f); a row is built when its step is built.
+A page is shown only to a user who holds its look-permission (§3.4.6). The customer screens (26b) and the product and batch screens (26c1) are built; the event forms (record mortality, void mortality, start and release quarantine) come in 26c2, because step 26c was split in two to keep each step small; the customer page shows the money figures only, and its list of sales is added with the sales screens (26d). A customer form carries no `request_key`, because customers are protected from duplicates by their unique phone and email (§2.4.6); only the create forms of the services listed in §2.4.6 carry one. Every button that changes data calls the one service named, which checks its own permission again. A page may also show a part that needs another app's `view_*` permission (the part is left out when the user lacks it). The pages are added step by step (26b to 26f); a row is built when its step is built.
 
 | Page | Address | Look-permission | Service it calls |
 |---|---|---|---|
@@ -78,7 +78,7 @@ A page is shown only to a user who holds its look-permission (§3.4.6). The cust
 | Customer page (balance, sales, opening balance) | `/customers/<id>/` | `crm.view_customer` | none (`customer_figures`; sales part needs `sales.view_sale`) |
 | New customer | `/customers/new/` | `crm.add_customer` | `create_customer` |
 | Edit customer | `/customers/<id>/edit/` | `crm.change_customer` | `update_customer` |
-| **farm** (26c) | | | |
+| **farm** (26c1 built; the last four rows are 26c2) | | | |
 | Product list | `/farm/products/` | `farm.view_product` | none |
 | New or edit product, switch active | `/farm/products/new/`, `/farm/products/<id>/edit/` | `farm.add_product`, `farm.change_product` | `create_product`, `update_product` |
 | Batch list | `/farm/batches/` | `farm.view_batch` | none (`batch_figures`) |

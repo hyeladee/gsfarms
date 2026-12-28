@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% load screen_tags %}
+{% block title %}Batches · GS Farms{% endblock %}
+{% block content %}
+<div class="mb-4 flex items-center justify-between gap-3">
+    <h1 class="mb-0">Batches</h1>
+    {% if can_add %}<a href="{% url 'farm:batch_new' %}" class="btn">New batch</a>{% endif %}
+</div>
+<form method="get" class="card mb-4 flex flex-wrap gap-2" role="search">
+    <input type="search" name="q" value="{{ search }}" placeholder="Batch code or product" aria-label="Search batches" />
+    <select name="status" aria-label="Status">
+        <option value="">Any status</option>
+        {% for value, label in statuses %}<option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="btn-secondary">Search</button>
+</form>
+{% if rows %}
+<ul class="card divide-y divide-gray-200 p-0">
+    {% for row, figures in rows %}
+    <li>
+        <a href="{% url 'farm:batch_detail' row.id %}" class="flex items-center justify-between gap-3 px-4 py-3 no-underline">
+            <span>
+                <span class="block font-medium">{{ row.code }}</span>
+                <span class="block text-sm text-gray-600">{{ row.product_name }} · started {{ row.start_date|date:"j M Y" }} · {{ row.status|title }}</span>
+            </span>
+            <span class="text-right">
+                <span class="block">{{ figures.available_quantity }} to sell</span>
+                <span class="block text-sm text-gray-600">{{ figures.live_quantity }} alive</span>
+            </span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+<p class="text-sm text-gray-600">{{ page.total }} batch{{ page.total|pluralize:"es" }}. Page {{ page.page }} of {{ page.pages }}.</p>
+<nav class="flex gap-4" aria-label="Pages">
+    {% if page.has_previous %}<a href="?q={{ search|urlencode }}&amp;status={{ status }}&amp;page={{ page.previous_page }}">Previous</a>{% endif %}
+    {% if page.has_next %}<a href="?q={{ search|urlencode }}&amp;status={{ status }}&amp;page={{ page.next_page }}">Next</a>{% endif %}
+</nav>
+{% else %}
+<p class="card">No batch found.</p>
+{% endif %}
+{% endblock %}

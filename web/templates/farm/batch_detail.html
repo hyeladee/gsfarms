@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% load screen_tags %}
+{% block title %}Batch {{ batch.code }} · GS Farms{% endblock %}
+{% block content %}
+<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <h1 class="mb-0">Batch {{ batch.code }}</h1>
+    <span class="flex gap-2">
+        {% if can_change %}<a href="{% url 'farm:batch_status' batch.id %}" class="btn-secondary">Change status</a>{% endif %}
+        {% if can_adjust %}<a href="{% url 'farm:batch_adjust' batch.id %}" class="btn-secondary">Correct stock</a>{% endif %}
+    </span>
+</div>
+<section class="card mb-4">
+    <h2>Summary</h2>
+    <dl class="grid gap-2 sm:grid-cols-2">
+        <div><dt class="text-sm text-gray-600">Product</dt><dd>{{ batch.product_name }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Status</dt><dd>{{ batch.status|title }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Started</dt><dd>{{ batch.start_date|date:"j M Y" }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Birds at the start</dt><dd>{{ batch.initial_quantity }}</dd></div>
+        <div class="sm:col-span-2"><dt class="text-sm text-gray-600">Notes</dt><dd>{{ batch.notes|default:"none"|linebreaksbr }}</dd></div>
+    </dl>
+</section>
+<section class="card mb-4">
+    <h2>Birds now</h2>
+    <dl class="grid gap-2 sm:grid-cols-2">
+        <div><dt class="text-sm text-gray-600">Alive</dt><dd>{{ figures.live_quantity }}</dd></div>
+        <div><dt class="text-sm text-gray-600">In quarantine</dt><dd>{{ figures.quarantined_quantity }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Ready to sell</dt><dd class="text-2xl font-semibold">{{ figures.available_quantity }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Mortality rate</dt><dd>{{ figures.mortality_rate|percent }}</dd></div>
+    </dl>
+</section>
+
+{% if movements %}
+<section class="card mb-4">
+    <h2>Bird movements</h2>
+    {% if movements.items %}
+    <ul class="divide-y divide-gray-200">
+        {% for m in movements.items %}
+        <li class="flex items-center justify-between gap-3 py-2">
+            <span>
+                <span class="block">{{ m.type_label }}</span>
+                <span class="block text-sm text-gray-600">{{ m.date|date:"j M Y" }} · {{ m.created_by }}{% if m.notes %} · {{ m.notes }}{% endif %}</span>
+            </span>
+            <span class="font-medium">{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</span>
+        </li>
+        {% endfor %}
+    </ul>
+    <nav class="flex gap-4" aria-label="Movement pages">
+        {% if movements.has_previous %}<a href="?movements={{ movements.previous_page }}">Newer</a>{% endif %}
+        {% if movements.has_next %}<a href="?movements={{ movements.next_page }}">Older</a>{% endif %}
+    </nav>
+    {% else %}<p>No movements yet.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if incidents %}
+<section class="card mb-4">
+    <h2>Quarantine</h2>
+    {% if incidents.items %}
+    <ul class="divide-y divide-gray-200">
+        {% for i in incidents.items %}
+        <li class="py-2">
+            <span class="block">{{ i.quantity }} bird{{ i.quantity|pluralize }} · {{ i.date|date:"j M Y" }}{% if i.from_return %} · from a customer return{% endif %}</span>
+            <span class="block text-sm text-gray-600">{{ i.reason }}</span>
+            <span class="block text-sm text-gray-600">{{ i.remaining }} still in quarantine · {{ i.released }} released · {{ i.died }} died{% if i.voided %} · {{ i.voided }} removed by mistake{% endif %}</span>
+        </li>
+        {% endfor %}
+    </ul>
+    <nav class="flex gap-4" aria-label="Quarantine pages">
+        {% if incidents.has_previous %}<a href="?incidents={{ incidents.previous_page }}">Newer</a>{% endif %}
+        {% if incidents.has_next %}<a href="?incidents={{ incidents.next_page }}">Older</a>{% endif %}
+    </nav>
+    {% else %}<p>No quarantine yet.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if mortality %}
+<section class="card mb-4">
+    <h2>Deaths</h2>
+    {% if mortality.items %}
+    <ul class="divide-y divide-gray-200">
+        {% for r in mortality.items %}
+        <li class="py-2">
+            <span class="block{% if r.status == 'VOIDED' %} text-gray-500 line-through{% endif %}">{{ r.quantity }} · {{ r.cause_category_label }}{% if r.cause %} · {{ r.cause }}{% endif %}</span>
+            <span class="block text-sm text-gray-600">{{ r.date|date:"j M Y" }} · {{ r.created_by }}{% if r.from_quarantine %} · from quarantine{% endif %}{% if r.status == 'VOIDED' %} · voided: {{ r.void_reason }}{% endif %}</span>
+        </li>
+        {% endfor %}
+    </ul>
+    <nav class="flex gap-4" aria-label="Death pages">
+        {% if mortality.has_previous %}<a href="?mortality={{ mortality.previous_page }}">Newer</a>{% endif %}
+        {% if mortality.has_next %}<a href="?mortality={{ mortality.next_page }}">Older</a>{% endif %}
+    </nav>
+    {% else %}<p>No deaths recorded.</p>{% endif %}
+</section>
+{% endif %}
+<p><a href="{% url 'farm:batch_list' %}">Back to batches</a></p>
+{% endblock %}

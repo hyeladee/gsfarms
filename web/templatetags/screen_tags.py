@@ -16,3 +16,13 @@ def naira(value) -> str:
         return str(value)
     sign = "-" if amount < 0 else ""
     return f"{sign}₦{abs(amount):,.2f}"
+
+
+@register.filter
+def percent(value) -> str:
+    """1.25% for the fraction 0.0125. Anything that is not a number is shown as is."""
+    try:
+        fraction = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError):
+        return str(value)
+    return f"{fraction * 100:.2f}%"

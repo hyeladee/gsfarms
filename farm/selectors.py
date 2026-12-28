@@ -8,13 +8,27 @@ figure is defined here, once (§2.1, principle 3).
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Case, Count, F, IntegerField, Q, Sum, When
-from django.db.models.functions import Coalesce
+from django.db.models import Case, Count, F, IntegerField, OuterRef, Q, Subquery, Sum, When
+from django.db.models.functions import Coalesce, Lower
 
 from common.errors import NotFound
 from common.integrity import IntegrityProblem
+from common.pagination import DEFAULT_PAGE_SIZE, Page, make_page
 from farm.models import Batch, BirdMovement, MortalityRecord, Product, QuarantineEvent
-from farm.shapes import BatchFigures, BatchInfo, ProductInfo, QuarantineTotals
+from farm.shapes import (
+    BatchDetail,
+    BatchFigures,
+    BatchInfo,
+    BatchRow,
+    MortalityRow,
+    MovementRow,
+    ProductChoice,
+    ProductDetail,
+    ProductInfo,
+    ProductRow,
+    QuarantineIncident,
+    QuarantineTotals,
+)
 
 # Birds in quarantine: every START counts up, every other event counts down.
 _QUARANTINE_SIGN = Case(
@@ -141,6 +155,245 @@ def get_batch(batch_id: int) -> BatchInfo | None:
         product_id=batch.product_id,
         status=batch.status,
         start_date=batch.start_date,
+    )
+
+
+# --- Lists and details for the screens (§1.3.2, step 26c) ----------------------
+# Lists are paged (50 by default, 200 at most) in a stable order. A date or id
+# that is missing is NotFound.
+
+
+def product_list(
+    search: str = "",
+    active: bool | None = None,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> Page[ProductRow]:
+    """
+    One page of products by name. `search` matches part of the name or sku,
+    ignoring capitals. `active` is True, False, or None for both.
+    """
+    products = Product.objects.all()
+    term = (search or "").strip()
+    if term:
+        products = products.filter(Q(name__icontains=term) | Q(sku__icontains=term))
+    if active is not None:
+        products = products.filter(is_active=active)
+    return make_page(
+        products.order_by(Lower("name"), "pk"),
+        page,
+        page_size,
+        lambda p: ProductRow(id=p.pk, name=p.name, sku=p.sku, is_active=p.is_active),
+    )
+
+
+def product_detail(product_id: int) -> ProductDetail:
+    product = Product.objects.filter(pk=product_id).first()
+    if product is None:
+        raise NotFound("Product", product_id)
+    return ProductDetail(
+        id=product.pk,
+        name=product.name,
+        sku=product.sku,
+        is_active=product.is_active,
+        created_at=product.created_at,
+    )
+
+
+def product_choices() -> list[ProductChoice]:
+    """Every active product, by name, for a picker. A farm has a handful."""
+    products = Product.objects.filter(is_active=True).order_by(Lower("name"), "pk")
+    return [ProductChoice(id=p.pk, name=p.name) for p in products]
+
+
+def batch_list(
+    search: str = "",
+    status: str = "",
+    product_id: int | None = None,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> Page[BatchRow]:
+    """
+    One page of batches, newest start date first. `search` matches part of the
+    code or the product name. `status` is one of the four statuses, or blank
+    for all. `product_id` narrows to one product.
+    """
+    batches = Batch.objects.select_related("product")
+    term = (search or "").strip()
+    if term:
+        batches = batches.filter(Q(code__icontains=term) | Q(product__name__icontains=term))
+    if status:
+        batches = batches.filter(status=status)
+    if product_id is not None:
+        batches = batches.filter(product_id=product_id)
+    return make_page(
+        batches.order_by("-start_date", "-pk"),
+        page,
+        page_size,
+        lambda b: BatchRow(
+            id=b.pk,
+            code=b.code,
+            product_id=b.product_id,
+            product_name=b.product.name,
+            start_date=b.start_date,
+            initial_quantity=b.initial_quantity,
+            status=b.status,
+        ),
+    )
+
+
+def batch_detail(batch_id: int) -> BatchDetail:
+    batch = Batch.objects.select_related("product").filter(pk=batch_id).first()
+    if batch is None:
+        raise NotFound("Batch", batch_id)
+    return BatchDetail(
+        id=batch.pk,
+        code=batch.code,
+        product_id=batch.product_id,
+        product_name=batch.product.name,
+        start_date=batch.start_date,
+        initial_quantity=batch.initial_quantity,
+        status=batch.status,
+        notes=batch.notes,
+        created_at=batch.created_at,
+    )
+
+
+def _name_of(user) -> str:
+    return user.get_full_name() or user.username
+
+
+def batch_movements(
+    batch_id: int, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> Page[MovementRow]:
+    """The bird-movement ledger of a batch, newest first."""
+    movements = (
+        BirdMovement.objects.filter(batch_id=batch_id)
+        .select_related("created_by")
+        .order_by("-date", "-pk")
+    )
+    return make_page(
+        movements,
+        page,
+        page_size,
+        lambda m: MovementRow(
+            id=m.pk,
+            date=m.date,
+            type=m.type,
+            type_label=m.get_type_display(),
+            quantity=m.quantity,
+            notes=m.notes,
+            created_by=_name_of(m.created_by),
+        ),
+    )
+
+
+def quarantine_incidents(
+    batch_id: int,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> Page[QuarantineIncident]:
+    """
+    The quarantine incidents of a batch, newest first, each with where its
+    birds went.
+    """
+    starts = QuarantineEvent.objects.filter(batch_id=batch_id, type=QuarantineEvent.Type.START)
+    starts = starts.order_by("-date", "-pk")
+    page_of_starts = make_page(starts, page, page_size, lambda e: e)
+    ids = [e.pk for e in page_of_starts.items]
+    remaining = quarantine_remaining_many(ids)  # the one formula for "still in quarantine"
+    outcomes: dict[int, dict[str, int]] = {pk: {} for pk in ids}
+    for origin_id, kind, total in (
+        QuarantineEvent.objects.filter(origin_id__in=ids)
+        .values("origin_id", "type")
+        .order_by()
+        .annotate(total=Sum("quantity"))
+        .values_list("origin_id", "type", "total")
+    ):
+        outcomes[origin_id][kind] = total
+    return Page(
+        items=tuple(
+            QuarantineIncident(
+                id=e.pk,
+                batch_id=e.batch_id,
+                date=e.date,
+                quantity=e.quantity,
+                reason=e.reason,
+                remaining=remaining[e.pk],
+                released=outcomes[e.pk].get("RELEASE", 0),
+                died=outcomes[e.pk].get("DIED", 0),
+                voided=outcomes[e.pk].get("VOID", 0),
+                from_return=e.reference_id is not None,
+            )
+            for e in page_of_starts.items
+        ),
+        total=page_of_starts.total,
+        page=page_of_starts.page,
+        page_size=page_of_starts.page_size,
+    )
+
+
+def get_quarantine_incident(event_id: int) -> QuarantineIncident:
+    """One incident by the id of its START event. NotFound if it is not a START."""
+    start = QuarantineEvent.objects.filter(pk=event_id, type=QuarantineEvent.Type.START).first()
+    if start is None:
+        raise NotFound("Quarantine incident", event_id)
+    incident = quarantine_incidents(start.batch_id, page_size=200)
+    for item in incident.items:
+        if item.id == start.pk:
+            return item
+    # More than 200 incidents on the batch and this one is old: read it alone.
+    totals = dict(
+        QuarantineEvent.objects.filter(origin=start)
+        .values("type")
+        .order_by()
+        .annotate(total=Sum("quantity"))
+        .values_list("type", "total")
+    )
+    return QuarantineIncident(
+        id=start.pk,
+        batch_id=start.batch_id,
+        date=start.date,
+        quantity=start.quantity,
+        reason=start.reason,
+        remaining=quarantine_remaining(start.pk),
+        released=totals.get("RELEASE", 0),
+        died=totals.get("DIED", 0),
+        voided=totals.get("VOID", 0),
+        from_return=start.reference_id is not None,
+    )
+
+
+def batch_mortality(
+    batch_id: int, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> Page[MortalityRow]:
+    """The mortality records of a batch, newest first, voided ones included."""
+    records = (
+        MortalityRecord.objects.filter(batch_id=batch_id)
+        .select_related("created_by")
+        .order_by("-date", "-pk")
+    )
+    from_quarantine = set(
+        QuarantineEvent.objects.filter(
+            batch_id=batch_id, type=QuarantineEvent.Type.DIED
+        ).values_list("reference_id", flat=True)
+    )
+    return make_page(
+        records,
+        page,
+        page_size,
+        lambda r: MortalityRow(
+            id=r.pk,
+            date=r.date,
+            quantity=r.quantity,
+            cause=r.cause or "",
+            cause_category=r.cause_category,
+            cause_category_label=r.get_cause_category_display(),
+            status=r.status,
+            void_reason=r.void_reason or "",
+            from_quarantine=r.pk in from_quarantine,
+            created_by=_name_of(r.created_by),
+        ),
     )
 
 

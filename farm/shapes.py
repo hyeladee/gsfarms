@@ -52,3 +52,98 @@ class QuarantineTotals:
     total_quarantined: int  # START minus VOID
     total_released: int
     total_died_in_quarantine: int
+
+
+# --- Shapes for the screens (step 26c) ----------------------------------------
+
+
+@dataclass(frozen=True)
+class ProductRow:
+    id: int
+    name: str
+    sku: str | None
+    is_active: bool
+
+
+@dataclass(frozen=True)
+class ProductDetail:
+    id: int
+    name: str
+    sku: str | None
+    is_active: bool
+    created_at: datetime.datetime
+
+
+@dataclass(frozen=True)
+class ProductChoice:
+    """One line of a "which product?" picker: active products only."""
+
+    id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class BatchRow:
+    id: int
+    code: str
+    product_id: int
+    product_name: str
+    start_date: datetime.date
+    initial_quantity: int
+    status: str
+
+
+@dataclass(frozen=True)
+class BatchDetail:
+    id: int
+    code: str
+    product_id: int
+    product_name: str
+    start_date: datetime.date
+    initial_quantity: int
+    status: str
+    notes: str
+    created_at: datetime.datetime
+
+
+@dataclass(frozen=True)
+class MovementRow:
+    """One line of the bird-movement ledger of a batch."""
+
+    id: int
+    date: datetime.date
+    type: str  # BirdMovement.Type value, for example SALE or ADJUSTMENT
+    type_label: str
+    quantity: int  # signed
+    notes: str
+    created_by: str  # the user's name
+
+
+@dataclass(frozen=True)
+class QuarantineIncident:
+    """One quarantine incident (a START event) and where its birds went (§5.1)."""
+
+    id: int
+    batch_id: int
+    date: datetime.date
+    quantity: int
+    reason: str
+    remaining: int  # still in quarantine (§5.2)
+    released: int
+    died: int
+    voided: int  # taken out because the incident was recorded by mistake
+    from_return: bool  # started by a customer return, not by hand
+
+
+@dataclass(frozen=True)
+class MortalityRow:
+    id: int
+    date: datetime.date
+    quantity: int
+    cause: str
+    cause_category: str
+    cause_category_label: str
+    status: str  # POSTED or VOIDED
+    void_reason: str
+    from_quarantine: bool
+    created_by: str
