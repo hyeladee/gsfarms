@@ -16,7 +16,7 @@ from common.validators import (
     NOTES_MAX_LENGTH,
     REASON_MAX_LENGTH,
 )
-from farm.models import Batch
+from farm.shapes import BATCH_STATUS_CHOICES, CAUSE_CATEGORY_CHOICES, NEW_BATCH_STATUS_CHOICES
 
 
 class ProductForm(forms.Form):
@@ -43,11 +43,8 @@ class BatchForm(forms.Form):
         input_formats=["%Y-%m-%d"],
     )
     status = forms.ChoiceField(
-        choices=[
-            (Batch.Status.ACTIVE, "Active (already started)"),
-            (Batch.Status.PLANNED, "Planned (starts later)"),
-        ],
-        initial=Batch.Status.ACTIVE,
+        choices=NEW_BATCH_STATUS_CHOICES,
+        initial="ACTIVE",
     )
     notes = forms.CharField(
         max_length=NOTES_MAX_LENGTH, required=False, widget=forms.Textarea(attrs={"rows": 3})
@@ -69,7 +66,7 @@ class BatchStatusForm(forms.Form):
     def __init__(self, *args, current="", **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["new_status"].choices = [
-            (value, label) for value, label in Batch.Status.choices if value != current
+            (value, label) for value, label in BATCH_STATUS_CHOICES if value != current
         ]
 
 
@@ -88,3 +85,51 @@ class AdjustForm(RequestKeyForm):
         if value == 0:
             raise forms.ValidationError("Enter a number other than zero.")
         return value
+
+
+class MortalityForm(RequestKeyForm):
+    quantity = forms.IntegerField(label="Birds that died", min_value=1, max_value=MAX_QTY)
+    date = DateField()
+    cause_category = forms.ChoiceField(
+        label="Cause", choices=CAUSE_CATEGORY_CHOICES, initial="UNKNOWN"
+    )
+    cause = forms.CharField(
+        label="Details", max_length=REASON_MAX_LENGTH, required=False, help_text="Optional."
+    )
+    from_quarantine = forms.TypedChoiceField(
+        label="Were they in quarantine?",
+        coerce=int,
+        required=False,
+        empty_value=None,
+        help_text="Pick the incident if the dead birds were in quarantine.",
+    )
+
+    def __init__(self, *args, open_incidents=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["from_quarantine"].choices = [("", "No, they were on sale stock")] + [
+            (i.id, f"{i.date:%d %b %Y}: {i.reason} ({i.remaining} left)") for i in open_incidents
+        ]
+
+
+class QuarantineForm(RequestKeyForm):
+    quantity = forms.IntegerField(label="Birds to quarantine", min_value=1, max_value=MAX_QTY)
+    reason = ReasonField(max_length=REASON_MAX_LENGTH)
+    date = DateField()
+
+
+class ReleaseForm(RequestKeyForm):
+    quantity = forms.IntegerField(label="Birds to release", min_value=1, max_value=MAX_QTY)
+    date = DateField()
+
+    def __init__(self, *args, incident, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["quantity"].help_text = (
+            f"{incident.remaining} of the {incident.quantity} birds from "
+            f"{incident.date:%d %b %Y} are still in quarantine."
+        )
+
+
+class VoidForm(forms.Form):
+    """The reason typed beside a Void button."""
+
+    reason = ReasonField(max_length=REASON_MAX_LENGTH)

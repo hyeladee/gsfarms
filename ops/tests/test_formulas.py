@@ -83,6 +83,8 @@ NOT_FIGURES = {
     "farm.quarantine_incidents": "a paged list; 'remaining' comes from quarantine_remaining_many",
     "farm.get_quarantine_incident": "a lookup",
     "farm.batch_mortality": "a paged list of rows",
+    "farm.get_mortality": "a lookup",
+    "farm.open_quarantine_incidents": "a list for a picker; 'remaining' comes from quarantine_remaining_many",
     "farm.integrity_problems": "the integrity check (step 24)",
     "sales.batch_has_confirmed_sale": "a yes/no fact",
     "sales.get_sale": "a lookup",

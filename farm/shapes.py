@@ -54,6 +54,29 @@ class QuarantineTotals:
     total_died_in_quarantine: int
 
 
+# --- Fixed lists a screen needs, so it never reads the model (step 26c2) ---------
+# A test keeps these equal to the model's own choices.
+
+BATCH_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("PLANNED", "Planned"),
+    ("ACTIVE", "Active"),
+    ("COMPLETED", "Completed"),
+    ("CANCELLED", "Cancelled"),
+)
+# A new batch may start in only these two (create_batch refuses the others).
+NEW_BATCH_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
+    ("ACTIVE", "Active (already started)"),
+    ("PLANNED", "Planned (starts later)"),
+)
+CAUSE_CATEGORY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("DISEASE", "Disease"),
+    ("HEAT", "Heat"),
+    ("INJURY", "Injury"),
+    ("UNKNOWN", "Unknown"),
+    ("OTHER", "Other"),
+)
+
+
 # --- Shapes for the screens (step 26c) ----------------------------------------
 
 
@@ -143,6 +166,7 @@ class MortalityRow:
     cause: str
     cause_category: str
     cause_category_label: str
+    batch_id: int
     status: str  # POSTED or VOIDED
     void_reason: str
     from_quarantine: bool

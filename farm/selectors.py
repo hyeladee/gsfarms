@@ -288,19 +288,9 @@ def batch_movements(
     )
 
 
-def quarantine_incidents(
-    batch_id: int,
-    page: int = 1,
-    page_size: int = DEFAULT_PAGE_SIZE,
-) -> Page[QuarantineIncident]:
-    """
-    The quarantine incidents of a batch, newest first, each with where its
-    birds went.
-    """
-    starts = QuarantineEvent.objects.filter(batch_id=batch_id, type=QuarantineEvent.Type.START)
-    starts = starts.order_by("-date", "-pk")
-    page_of_starts = make_page(starts, page, page_size, lambda e: e)
-    ids = [e.pk for e in page_of_starts.items]
+def _incidents(starts: list[QuarantineEvent]) -> list[QuarantineIncident]:
+    """Turn START events into incidents, in four queries however many there are."""
+    ids = [e.pk for e in starts]
     remaining = quarantine_remaining_many(ids)  # the one formula for "still in quarantine"
     outcomes: dict[int, dict[str, int]] = {pk: {} for pk in ids}
     for origin_id, kind, total in (
@@ -311,25 +301,41 @@ def quarantine_incidents(
         .values_list("origin_id", "type", "total")
     ):
         outcomes[origin_id][kind] = total
+    return [
+        QuarantineIncident(
+            id=e.pk,
+            batch_id=e.batch_id,
+            date=e.date,
+            quantity=e.quantity,
+            reason=e.reason,
+            remaining=remaining[e.pk],
+            released=outcomes[e.pk].get("RELEASE", 0),
+            died=outcomes[e.pk].get("DIED", 0),
+            voided=outcomes[e.pk].get("VOID", 0),
+            from_return=e.reference_id is not None,
+        )
+        for e in starts
+    ]
+
+
+def quarantine_incidents(
+    batch_id: int,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> Page[QuarantineIncident]:
+    """
+    The quarantine incidents of a batch, newest first, each with where its
+    birds went.
+    """
+    starts = QuarantineEvent.objects.filter(
+        batch_id=batch_id, type=QuarantineEvent.Type.START
+    ).order_by("-date", "-pk")
+    cut = make_page(starts, page, page_size, lambda e: e)
     return Page(
-        items=tuple(
-            QuarantineIncident(
-                id=e.pk,
-                batch_id=e.batch_id,
-                date=e.date,
-                quantity=e.quantity,
-                reason=e.reason,
-                remaining=remaining[e.pk],
-                released=outcomes[e.pk].get("RELEASE", 0),
-                died=outcomes[e.pk].get("DIED", 0),
-                voided=outcomes[e.pk].get("VOID", 0),
-                from_return=e.reference_id is not None,
-            )
-            for e in page_of_starts.items
-        ),
-        total=page_of_starts.total,
-        page=page_of_starts.page,
-        page_size=page_of_starts.page_size,
+        items=tuple(_incidents(list(cut.items))),
+        total=cut.total,
+        page=cut.page,
+        page_size=cut.page_size,
     )
 
 
@@ -338,30 +344,20 @@ def get_quarantine_incident(event_id: int) -> QuarantineIncident:
     start = QuarantineEvent.objects.filter(pk=event_id, type=QuarantineEvent.Type.START).first()
     if start is None:
         raise NotFound("Quarantine incident", event_id)
-    incident = quarantine_incidents(start.batch_id, page_size=200)
-    for item in incident.items:
-        if item.id == start.pk:
-            return item
-    # More than 200 incidents on the batch and this one is old: read it alone.
-    totals = dict(
-        QuarantineEvent.objects.filter(origin=start)
-        .values("type")
-        .order_by()
-        .annotate(total=Sum("quantity"))
-        .values_list("type", "total")
+    return _incidents([start])[0]
+
+
+def open_quarantine_incidents(batch_id: int) -> list[QuarantineIncident]:
+    """
+    Every incident of the batch that still holds birds, oldest first, for a
+    picker. A batch has a handful of open incidents at a time.
+    """
+    starts = list(
+        QuarantineEvent.objects.filter(
+            batch_id=batch_id, type=QuarantineEvent.Type.START
+        ).order_by("date", "pk")
     )
-    return QuarantineIncident(
-        id=start.pk,
-        batch_id=start.batch_id,
-        date=start.date,
-        quantity=start.quantity,
-        reason=start.reason,
-        remaining=quarantine_remaining(start.pk),
-        released=totals.get("RELEASE", 0),
-        died=totals.get("DIED", 0),
-        voided=totals.get("VOID", 0),
-        from_return=start.reference_id is not None,
-    )
+    return [i for i in _incidents(starts) if i.remaining > 0]
 
 
 def batch_mortality(
@@ -382,8 +378,15 @@ def batch_mortality(
         records,
         page,
         page_size,
-        lambda r: MortalityRow(
+        _mortality_row(from_quarantine),
+    )
+
+
+def _mortality_row(from_quarantine: set[int]):
+    def build(r) -> MortalityRow:
+        return MortalityRow(
             id=r.pk,
+            batch_id=r.batch_id,
             date=r.date,
             quantity=r.quantity,
             cause=r.cause or "",
@@ -393,8 +396,22 @@ def batch_mortality(
             void_reason=r.void_reason or "",
             from_quarantine=r.pk in from_quarantine,
             created_by=_name_of(r.created_by),
-        ),
+        )
+
+    return build
+
+
+def get_mortality(mortality_id: int) -> MortalityRow:
+    """One mortality record. NotFound if there is no such record."""
+    record = (
+        MortalityRecord.objects.filter(pk=mortality_id).select_related("created_by").first()
     )
+    if record is None:
+        raise NotFound("Mortality record", mortality_id)
+    died = QuarantineEvent.objects.filter(
+        type=QuarantineEvent.Type.DIED, reference_id=record.pk
+    ).exists()
+    return _mortality_row({record.pk} if died else set())(record)
 
 
 # --- Bulk versions (§1.3.2) ---------------------------------------------------

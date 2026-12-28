@@ -7,6 +7,8 @@
     <span class="flex gap-2">
         {% if can_change %}<a href="{% url 'farm:batch_status' batch.id %}" class="btn-secondary">Change status</a>{% endif %}
         {% if can_adjust %}<a href="{% url 'farm:batch_adjust' batch.id %}" class="btn-secondary">Correct stock</a>{% endif %}
+        {% if can_record_mortality %}<a href="{% url 'farm:mortality_new' batch.id %}" class="btn-secondary">Record deaths</a>{% endif %}
+        {% if can_quarantine %}<a href="{% url 'farm:quarantine_new' batch.id %}" class="btn-secondary">Start quarantine</a>{% endif %}
     </span>
 </div>
 <section class="card mb-4">
@@ -62,6 +64,7 @@
             <span class="block">{{ i.quantity }} bird{{ i.quantity|pluralize }} · {{ i.date|date:"j M Y" }}{% if i.from_return %} · from a customer return{% endif %}</span>
             <span class="block text-sm text-gray-600">{{ i.reason }}</span>
             <span class="block text-sm text-gray-600">{{ i.remaining }} still in quarantine · {{ i.released }} released · {{ i.died }} died{% if i.voided %} · {{ i.voided }} removed by mistake{% endif %}</span>
+            {% if can_release and i.remaining > 0 %}<a class="text-sm" href="{% url 'farm:quarantine_release' i.id %}">Release birds</a>{% endif %}
         </li>
         {% endfor %}
     </ul>
@@ -82,6 +85,13 @@
         <li class="py-2">
             <span class="block{% if r.status == 'VOIDED' %} text-gray-500 line-through{% endif %}">{{ r.quantity }} · {{ r.cause_category_label }}{% if r.cause %} · {{ r.cause }}{% endif %}</span>
             <span class="block text-sm text-gray-600">{{ r.date|date:"j M Y" }} · {{ r.created_by }}{% if r.from_quarantine %} · from quarantine{% endif %}{% if r.status == 'VOIDED' %} · voided: {{ r.void_reason }}{% endif %}</span>
+            {% if can_void_mortality and r.status == 'POSTED' and not r.from_quarantine %}
+            <form method="post" action="{% url 'farm:mortality_void' r.id %}" class="mt-1 flex gap-2">
+                {% csrf_token %}
+                <input type="text" name="reason" placeholder="Why void this?" aria-label="Reason for voiding" required />
+                <button type="submit" class="btn-secondary">Void</button>
+            </form>
+            {% endif %}
         </li>
         {% endfor %}
     </ul>

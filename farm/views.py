@@ -6,18 +6,31 @@ its own app's selectors to read and one service to write, and decides nothing.
 from django.urls import reverse
 from django.views.generic import TemplateView
 
-from common.views import ScreenMixin, ServiceFormView
+from common.views import ScreenMixin, ServiceActionView, ServiceFormView
 from farm import selectors
-from farm.forms import AdjustForm, BatchForm, BatchStatusForm, ProductEditForm, ProductForm
-from farm.models import Batch
+from farm.forms import (
+    AdjustForm,
+    BatchForm,
+    BatchStatusForm,
+    MortalityForm,
+    ProductEditForm,
+    ProductForm,
+    QuarantineForm,
+    ReleaseForm,
+    VoidForm,
+)
 from farm.services import (
     adjust_stock,
     change_batch_status,
     create_batch,
     create_product,
+    quarantine_stock,
+    record_mortality,
+    release_quarantine,
     update_product,
+    void_mortality,
 )
-from farm.shapes import ProductChanges
+from farm.shapes import BATCH_STATUS_CHOICES, ProductChanges
 
 
 def _number(value, default: int | None = 1) -> int | None:
@@ -107,7 +120,7 @@ class BatchListView(ScreenMixin, TemplateView):
         get = self.request.GET
         search = get.get("q", "").strip()
         status = get.get("status", "")
-        if status not in Batch.Status.values:
+        if status not in dict(BATCH_STATUS_CHOICES):
             status = ""
         page = selectors.batch_list(search, status, None, _number(get.get("page")))
         figures = selectors.batch_figures(row.id for row in page.items)
@@ -115,7 +128,7 @@ class BatchListView(ScreenMixin, TemplateView):
             page=page,
             search=search,
             status=status,
-            statuses=Batch.Status.choices,
+            statuses=BATCH_STATUS_CHOICES,
             rows=[(row, figures[row.id]) for row in page.items],
             can_add=self.request.user.has_perm("farm.add_batch"),
         )
@@ -137,6 +150,10 @@ class BatchDetailView(ScreenMixin, TemplateView):
             figures=selectors.batch_figures([pk])[pk],
             can_change=user.has_perm("farm.change_batch"),
             can_adjust=user.has_perm("farm.adjust_stock"),
+            can_record_mortality=user.has_perm("farm.record_mortality"),
+            can_void_mortality=user.has_perm("farm.void_mortality"),
+            can_quarantine=user.has_perm("farm.quarantine_stock"),
+            can_release=user.has_perm("farm.release_quarantine"),
         )
         if user.has_perm("farm.view_birdmovement"):
             context["movements"] = selectors.batch_movements(pk, _number(get.get("movements")))
@@ -183,6 +200,11 @@ class BatchCreateView(ServiceFormView):
 class _BatchPageFormView(ServiceFormView):
     """A form that belongs to one batch and returns to its page."""
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["batch"] = selectors.batch_detail(self.kwargs["pk"])  # a missing batch is the 404 page
+        return context
+
     def get_success_url(self):
         return reverse("farm:batch_detail", args=[self.kwargs["pk"]])
 
@@ -215,10 +237,6 @@ class BatchAdjustView(_BatchPageFormView):
     submit_label = "Save correction"
     success_message = "Stock corrected."
 
-    def get_context_data(self, **kwargs):
-        selectors.batch_detail(self.kwargs["pk"])  # a missing batch is the 404 page
-        return super().get_context_data(**kwargs)
-
     def call_service(self, form):
         data = form.cleaned_data
         return adjust_stock(
@@ -229,3 +247,93 @@ class BatchAdjustView(_BatchPageFormView):
             date=data["date"],
             request_key=data["request_key"],
         )
+
+
+class MortalityRecordView(_BatchPageFormView):
+    permission_required = "farm.record_mortality"
+    form_class = MortalityForm
+    title = "Record deaths"
+    submit_label = "Save deaths"
+    success_message = "Deaths recorded."
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["open_incidents"] = selectors.open_quarantine_incidents(self.kwargs["pk"])
+        return kwargs
+
+    def call_service(self, form):
+        data = form.cleaned_data
+        return record_mortality(
+            self.kwargs["pk"],
+            data["quantity"],
+            data["date"],
+            self.request.user,
+            cause=_blank_to_none(data["cause"]),
+            cause_category=data["cause_category"],
+            from_quarantine_id=data["from_quarantine"],
+            request_key=data["request_key"],
+        )
+
+
+class QuarantineStartView(_BatchPageFormView):
+    permission_required = "farm.quarantine_stock"
+    form_class = QuarantineForm
+    title = "Start quarantine"
+    submit_label = "Start quarantine"
+    success_message = "Quarantine started."
+
+    def call_service(self, form):
+        data = form.cleaned_data
+        return quarantine_stock(
+            self.kwargs["pk"],
+            data["quantity"],
+            data["reason"],
+            self.request.user,
+            date=data["date"],
+            request_key=data["request_key"],
+        )
+
+
+class QuarantineReleaseView(ServiceFormView):
+    """The id in the address is the START event of the incident."""
+
+    permission_required = "farm.release_quarantine"
+    form_class = ReleaseForm
+    title = "Release birds from quarantine"
+    submit_label = "Release"
+    success_message = "Birds released."
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs["incident"] = selectors.get_quarantine_incident(self.kwargs["pk"])
+        return kwargs
+
+    def call_service(self, form):
+        data = form.cleaned_data
+        return release_quarantine(
+            self.kwargs["pk"],
+            data["quantity"],
+            self.request.user,
+            date=data["date"],
+            request_key=data["request_key"],
+        )
+
+    def get_success_url(self):
+        return reverse(
+            "farm:batch_detail", args=[selectors.get_quarantine_incident(self.kwargs["pk"]).batch_id]
+        )
+
+    def get_cancel_url(self):
+        return self.get_success_url()
+
+
+class MortalityVoidView(ServiceActionView):
+    permission_required = "farm.void_mortality"
+    form_class = VoidForm
+    success_message = "Deaths voided."
+
+    def call_service(self, form):
+        return void_mortality(self.kwargs["pk"], form.cleaned_data["reason"], self.request.user)
+
+    def get_success_url(self):
+        return reverse("farm:batch_detail", args=[selectors.get_mortality(self.kwargs["pk"]).batch_id])
