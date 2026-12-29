@@ -7,23 +7,34 @@ from django.urls import reverse
 from common.dates import today
 from common.errors import NotFound
 from farm import selectors, services
-from farm.models import Batch, MortalityRecord
+from farm.models import Batch, BirdMovement, MortalityRecord, QuarantineEvent
 from farm.shapes import (
     BATCH_STATUS_CHOICES,
     CAUSE_CATEGORY_CHOICES,
     NEW_BATCH_STATUS_CHOICES,
+    BatchStatus,
+    BirdMovementType,
+    CauseCategory,
+    QuarantineEventType,
 )
 from farm.tests.test_screens import ScreenCase
 
 
-class FixedListsMatchTheModelTests(ScreenCase):
-    """The screens use lists from shapes.py; the model must never drift from them."""
+class FixedListsAreDefinedOnceTests(ScreenCase):
+    """The model uses the very classes of shapes.py, so no list is written twice."""
 
-    def test_the_lists_equal_the_models_own_choices(self):
-        self.assertEqual(tuple(Batch.Status.choices), BATCH_STATUS_CHOICES)
-        self.assertEqual(tuple(MortalityRecord.CauseCategory.choices), CAUSE_CATEGORY_CHOICES)
-        allowed_at_start = {"ACTIVE", "PLANNED"}
-        self.assertEqual({v for v, _ in NEW_BATCH_STATUS_CHOICES}, allowed_at_start)
+    def test_the_model_uses_the_shapes_classes(self):
+        self.assertIs(Batch.Status, BatchStatus)
+        self.assertIs(BirdMovement.Type, BirdMovementType)
+        self.assertIs(MortalityRecord.CauseCategory, CauseCategory)
+        self.assertIs(QuarantineEvent.Type, QuarantineEventType)
+
+    def test_the_screen_lists_come_from_those_classes(self):
+        self.assertEqual(BATCH_STATUS_CHOICES, tuple(BatchStatus.choices))
+        self.assertEqual(CAUSE_CATEGORY_CHOICES, tuple(CauseCategory.choices))
+        self.assertEqual(
+            [v for v, _ in NEW_BATCH_STATUS_CHOICES], ["ACTIVE", "PLANNED"]
+        )
 
 
 class EventScreenCase(ScreenCase):
@@ -267,17 +278,19 @@ class VoidDeathsTests(EventScreenCase):
         self.login(self.manager)
         self.assertEqual(self.client.get(reverse("farm:mortality_void", args=[self.record.pk])).status_code, 405)
 
-    def test_a_death_from_quarantine_has_no_void_button_and_the_service_refuses(self):
+    def test_a_death_from_quarantine_shows_the_button_and_the_service_refuses(self):
         urls = self.urls()
         died = services.record_mortality(
             self.batch.pk, 2, None, self.manager, from_quarantine_id=self.incident.pk
         )
         self.login(self.manager)
         page = self.client.get(reverse("farm:batch_detail", args=[self.batch.pk])).content.decode()
-        self.assertNotIn(reverse("farm:mortality_void", args=[died.pk]), page)
+        # the screen does not copy the service's rule: it offers the button
+        self.assertIn(reverse("farm:mortality_void", args=[died.pk]), page)
         self.assertIn(reverse("farm:mortality_void", args=[self.record.pk]), page)
         response = self.client.post(reverse("farm:mortality_void", args=[died.pk]), {"reason": "oops"}, follow=True)
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "cannot be voided")
         died.refresh_from_db()
         self.assertEqual(died.status, "POSTED")
 

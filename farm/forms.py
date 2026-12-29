@@ -16,7 +16,13 @@ from common.validators import (
     NOTES_MAX_LENGTH,
     REASON_MAX_LENGTH,
 )
-from farm.shapes import BATCH_STATUS_CHOICES, CAUSE_CATEGORY_CHOICES, NEW_BATCH_STATUS_CHOICES
+from farm.shapes import (
+    BATCH_STATUS_CHOICES,
+    CAUSE_CATEGORY_CHOICES,
+    NEW_BATCH_STATUS_CHOICES,
+    BatchStatus,
+    CauseCategory,
+)
 
 
 class ProductForm(forms.Form):
@@ -44,7 +50,7 @@ class BatchForm(forms.Form):
     )
     status = forms.ChoiceField(
         choices=NEW_BATCH_STATUS_CHOICES,
-        initial="ACTIVE",
+        initial=BatchStatus.ACTIVE,
     )
     notes = forms.CharField(
         max_length=NOTES_MAX_LENGTH, required=False, widget=forms.Textarea(attrs={"rows": 3})
@@ -91,7 +97,7 @@ class MortalityForm(RequestKeyForm):
     quantity = forms.IntegerField(label="Birds that died", min_value=1, max_value=MAX_QTY)
     date = DateField()
     cause_category = forms.ChoiceField(
-        label="Cause", choices=CAUSE_CATEGORY_CHOICES, initial="UNKNOWN"
+        label="Cause", choices=CAUSE_CATEGORY_CHOICES, initial=CauseCategory.UNKNOWN
     )
     cause = forms.CharField(
         label="Details", max_length=REASON_MAX_LENGTH, required=False, help_text="Optional."

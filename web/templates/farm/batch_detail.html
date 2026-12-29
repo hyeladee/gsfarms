@@ -83,9 +83,9 @@
     <ul class="divide-y divide-gray-200">
         {% for r in mortality.items %}
         <li class="py-2">
-            <span class="block{% if r.status == 'VOIDED' %} text-gray-500 line-through{% endif %}">{{ r.quantity }} · {{ r.cause_category_label }}{% if r.cause %} · {{ r.cause }}{% endif %}</span>
-            <span class="block text-sm text-gray-600">{{ r.date|date:"j M Y" }} · {{ r.created_by }}{% if r.from_quarantine %} · from quarantine{% endif %}{% if r.status == 'VOIDED' %} · voided: {{ r.void_reason }}{% endif %}</span>
-            {% if can_void_mortality and r.status == 'POSTED' and not r.from_quarantine %}
+            <span class="block{% if r.is_voided %} text-gray-500 line-through{% endif %}">{{ r.quantity }} · {{ r.cause_category_label }}{% if r.cause %} · {{ r.cause }}{% endif %}</span>
+            <span class="block text-sm text-gray-600">{{ r.date|date:"j M Y" }} · {{ r.created_by }}{% if r.from_quarantine %} · from quarantine{% endif %}{% if r.is_voided %} · voided: {{ r.void_reason }}{% endif %}</span>
+            {% if can_void_mortality and not r.is_voided %}
             <form method="post" action="{% url 'farm:mortality_void' r.id %}" class="mt-1 flex gap-2">
                 {% csrf_token %}
                 <input type="text" name="reason" placeholder="Why void this?" aria-label="Reason for voiding" required />

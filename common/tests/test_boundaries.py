@@ -195,3 +195,48 @@ class ScreensTouchNoModelsTests(SimpleTestCase):
                     self.assertEqual(len(_model_imports(scratch)), count)
                 finally:
                     scratch.unlink()
+
+
+class ChoicesLiveInShapesTests(SimpleTestCase):
+    """
+    A fixed list (a status, a type, a category) is defined once, in the owning
+    app's shapes.py. The model and the screens both import it from there, so it
+    is never written twice and a screen never has to read a model.
+
+    PENDING lists the apps whose lists still sit in models.py. Each one leaves
+    the list when its screens are built (sales 26d, finance 26e, users and
+    audit 26f); the last test fails when an app is converted but still listed.
+    """
+
+    PENDING = {"sales", "finance", "audit", "users"}
+    BASES = {"TextChoices", "IntegerChoices", "Choices"}
+
+    def _choice_classes(self, path: Path) -> list[str]:
+        if not path.exists():
+            return []
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+                    if name in self.BASES:
+                        found.append(node.name)
+        return found
+
+    def test_converted_apps_define_no_choices_in_models(self):
+        found = {
+            app: self._choice_classes(ROOT / app / "models.py")
+            for app in sorted(APPS - self.PENDING)
+        }
+        self.assertEqual({a: c for a, c in found.items() if c}, {})
+
+    def test_a_pending_app_really_still_has_some(self):
+        converted_but_listed = [
+            app
+            for app in sorted(self.PENDING)
+            if (ROOT / app / "models.py").exists()
+            and not self._choice_classes(ROOT / app / "models.py")
+        ]
+        # users has none today; it is listed only so its future ones are noticed
+        self.assertEqual(sorted(set(converted_but_listed) - {"users"}), [])

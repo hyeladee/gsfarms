@@ -10,6 +10,7 @@ from django.db.models.functions import Lower
 
 from common.models import CreatedAtModel, LedgerModel, RequestKeyModel, VoidMarkerModel
 from common.validators import CODE_MAX_LENGTH, MAX_QTY, NAME_MAX_LENGTH, REASON_MAX_LENGTH
+from farm.shapes import BatchStatus, BirdMovementType, CauseCategory, QuarantineEventType
 
 # Which way each kind of movement moves stock (§5.1). ADJUSTMENT can be either.
 POSITIVE_TYPES = ["INITIAL", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
@@ -41,11 +42,7 @@ class Product(CreatedAtModel):
 
 
 class Batch(CreatedAtModel):
-    class Status(models.TextChoices):
-        PLANNED = "PLANNED", "Planned"
-        ACTIVE = "ACTIVE", "Active"
-        COMPLETED = "COMPLETED", "Completed"
-        CANCELLED = "CANCELLED", "Cancelled"
+    Status = BatchStatus
 
     code = models.CharField(max_length=CODE_MAX_LENGTH)
     product = models.ForeignKey(
@@ -79,15 +76,7 @@ class Batch(CreatedAtModel):
 class BirdMovement(RequestKeyModel, LedgerModel):
     """The bird-movement ledger. Rows are written only by post_bird_movement()."""
 
-    class Type(models.TextChoices):
-        INITIAL = "INITIAL", "Initial"
-        SALE = "SALE", "Sale"
-        SALE_REVERSAL = "SALE_REVERSAL", "Sale reversal"
-        RETURN = "RETURN", "Return"
-        RETURN_REVERSAL = "RETURN_REVERSAL", "Return reversal"
-        MORTALITY = "MORTALITY", "Mortality"
-        MORTALITY_REVERSAL = "MORTALITY_REVERSAL", "Mortality reversal"
-        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+    Type = BirdMovementType
 
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="movements")
     quantity = models.IntegerField()
@@ -146,12 +135,7 @@ class BirdMovement(RequestKeyModel, LedgerModel):
 class MortalityRecord(RequestKeyModel, VoidMarkerModel):
     """Birds that died. Written by record_mortality(), voided by void_mortality()."""
 
-    class CauseCategory(models.TextChoices):
-        DISEASE = "DISEASE", "Disease"
-        HEAT = "HEAT", "Heat"
-        INJURY = "INJURY", "Injury"
-        UNKNOWN = "UNKNOWN", "Unknown"
-        OTHER = "OTHER", "Other"
+    CauseCategory = CauseCategory
 
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="mortalities")
     quantity = models.PositiveIntegerField()
@@ -187,11 +171,7 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
     Rows are written only by farm.services.
     """
 
-    class Type(models.TextChoices):
-        START = "START", "Start"
-        RELEASE = "RELEASE", "Release"
-        DIED = "DIED", "Died"
-        VOID = "VOID", "Void"
+    Type = QuarantineEventType
 
     batch = models.ForeignKey(
         Batch, on_delete=models.PROTECT, related_name="quarantine_events"

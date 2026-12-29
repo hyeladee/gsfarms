@@ -392,7 +392,7 @@ def _mortality_row(from_quarantine: set[int]):
             cause=r.cause or "",
             cause_category=r.cause_category,
             cause_category_label=r.get_cause_category_display(),
-            status=r.status,
+            is_voided=r.status == MortalityRecord.Status.VOIDED,
             void_reason=r.void_reason or "",
             from_quarantine=r.pk in from_quarantine,
             created_by=_name_of(r.created_by),

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypedDict
 
+from django.db.models import TextChoices
+
 
 class ProductChanges(TypedDict, total=False):
     name: str
@@ -54,26 +56,51 @@ class QuarantineTotals:
     total_died_in_quarantine: int
 
 
-# --- Fixed lists a screen needs, so it never reads the model (step 26c2) ---------
-# A test keeps these equal to the model's own choices.
+# --- Fixed lists, defined once (step 26c2) -------------------------------------
+# The model uses these classes for its own choices, and the screens import them
+# from here, so no list is written twice and no screen reads a model. The values
+# and labels are stored in the database and in migrations: change them with care.
 
-BATCH_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
-    ("PLANNED", "Planned"),
-    ("ACTIVE", "Active"),
-    ("COMPLETED", "Completed"),
-    ("CANCELLED", "Cancelled"),
-)
+
+class BatchStatus(TextChoices):
+    PLANNED = "PLANNED", "Planned"
+    ACTIVE = "ACTIVE", "Active"
+    COMPLETED = "COMPLETED", "Completed"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
+class BirdMovementType(TextChoices):
+    INITIAL = "INITIAL", "Initial"
+    SALE = "SALE", "Sale"
+    SALE_REVERSAL = "SALE_REVERSAL", "Sale reversal"
+    RETURN = "RETURN", "Return"
+    RETURN_REVERSAL = "RETURN_REVERSAL", "Return reversal"
+    MORTALITY = "MORTALITY", "Mortality"
+    MORTALITY_REVERSAL = "MORTALITY_REVERSAL", "Mortality reversal"
+    ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+
+
+class CauseCategory(TextChoices):
+    DISEASE = "DISEASE", "Disease"
+    HEAT = "HEAT", "Heat"
+    INJURY = "INJURY", "Injury"
+    UNKNOWN = "UNKNOWN", "Unknown"
+    OTHER = "OTHER", "Other"
+
+
+class QuarantineEventType(TextChoices):
+    START = "START", "Start"
+    RELEASE = "RELEASE", "Release"
+    DIED = "DIED", "Died"
+    VOID = "VOID", "Void"
+
+
+BATCH_STATUS_CHOICES = tuple(BatchStatus.choices)
+CAUSE_CATEGORY_CHOICES = tuple(CauseCategory.choices)
 # A new batch may start in only these two (create_batch refuses the others).
 NEW_BATCH_STATUS_CHOICES: tuple[tuple[str, str], ...] = (
-    ("ACTIVE", "Active (already started)"),
-    ("PLANNED", "Planned (starts later)"),
-)
-CAUSE_CATEGORY_CHOICES: tuple[tuple[str, str], ...] = (
-    ("DISEASE", "Disease"),
-    ("HEAT", "Heat"),
-    ("INJURY", "Injury"),
-    ("UNKNOWN", "Unknown"),
-    ("OTHER", "Other"),
+    (BatchStatus.ACTIVE.value, "Active (already started)"),
+    (BatchStatus.PLANNED.value, "Planned (starts later)"),
 )
 
 
@@ -167,7 +194,7 @@ class MortalityRow:
     cause_category: str
     cause_category_label: str
     batch_id: int
-    status: str  # POSTED or VOIDED
+    is_voided: bool
     void_reason: str
     from_quarantine: bool
     created_by: str
