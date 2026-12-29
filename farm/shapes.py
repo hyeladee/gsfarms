@@ -14,6 +14,16 @@ class ProductChanges(TypedDict, total=False):
     is_active: bool
 
 
+class BatchChanges(TypedDict, total=False):
+    """The fields update_batch may change. Status has its own service."""
+
+    product_id: int
+    code: str
+    start_date: datetime.date
+    notes: str | None
+    expected_quantity: int | None
+
+
 @dataclass(frozen=True)
 class ProductInfo:
     """What other apps may know about a product (returned by farm.selectors)."""
@@ -45,6 +55,7 @@ class BatchFigures:
     quarantined_quantity: int
     available_quantity: int
     mortality_rate: Decimal  # a fraction such as 0.0125, to 4 decimal places
+    birds_placed: int  # PLACEMENT minus PLACEMENT_REVERSAL (§5.2)
 
 
 @dataclass(frozen=True)
@@ -70,13 +81,14 @@ class BatchStatus(TextChoices):
 
 
 class BirdMovementType(TextChoices):
-    INITIAL = "INITIAL", "Initial"
+    PLACEMENT = "PLACEMENT", "Birds placed"
     SALE = "SALE", "Sale"
     SALE_REVERSAL = "SALE_REVERSAL", "Sale reversal"
     RETURN = "RETURN", "Return"
     RETURN_REVERSAL = "RETURN_REVERSAL", "Return reversal"
     MORTALITY = "MORTALITY", "Mortality"
     MORTALITY_REVERSAL = "MORTALITY_REVERSAL", "Mortality reversal"
+    PLACEMENT_REVERSAL = "PLACEMENT_REVERSAL", "Placement voided"
     ADJUSTMENT = "ADJUSTMENT", "Adjustment"
 
 
@@ -139,7 +151,7 @@ class BatchRow:
     product_id: int
     product_name: str
     start_date: datetime.date
-    initial_quantity: int
+    expected_quantity: int | None
     status: str
 
 
@@ -150,7 +162,7 @@ class BatchDetail:
     product_id: int
     product_name: str
     start_date: datetime.date
-    initial_quantity: int
+    expected_quantity: int | None
     status: str
     notes: str
     created_at: datetime.datetime

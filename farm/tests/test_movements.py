@@ -100,7 +100,8 @@ class PostMovementTests(MovementTestCase):
 
     def test_the_sign_must_match_the_type(self):
         wrong = [
-            ("INITIAL", -1, None),
+            ("PLACEMENT", -1, None),
+            ("PLACEMENT_REVERSAL", 1, 1),
             ("RETURN", -1, 1),
             ("SALE_REVERSAL", -1, 1),
             ("MORTALITY_REVERSAL", -1, 1),
@@ -130,7 +131,7 @@ class PostMovementTests(MovementTestCase):
 
     def test_reference_rules(self):
         for code, kind, quantity, reference in (
-            ("reference_not_allowed", "INITIAL", 5, 1),
+            ("reference_not_allowed", "PLACEMENT", 5, 1),
             ("reference_not_allowed", "ADJUSTMENT", 5, 1),
             ("reference_required", "SALE", -5, None),
             ("invalid_type", "SALE", -5, 0),
@@ -207,12 +208,12 @@ class LedgerTests(MovementTestCase):
             {"quantity": 0, "type": "ADJUSTMENT"},
             {"quantity": 5, "type": "SALE", "reference_id": 1},
             {"quantity": -5, "type": "RETURN", "reference_id": 1},
-            {"quantity": -5, "type": "INITIAL"},
-            {"quantity": 5, "type": "INITIAL", "reference_id": 3},
+            {"quantity": -5, "type": "PLACEMENT"},
+            {"quantity": 5, "type": "PLACEMENT", "reference_id": 3},
+            {"quantity": 5, "type": "PLACEMENT_REVERSAL"},
+            {"quantity": -5, "type": "PLACEMENT_REVERSAL"},
             {"quantity": -5, "type": "SALE"},
             {"quantity": 5, "type": "ADJUSTMENT", "reference_id": 1},
-            # The batch already has its one INITIAL movement.
-            {"quantity": 5, "type": "INITIAL"},
         ):
             with self.subTest(fields=fields):
                 with self.assertRaises(IntegrityError), transaction.atomic():
@@ -223,13 +224,18 @@ class LedgerTests(MovementTestCase):
                         **fields,
                     )
 
-    def test_two_batches_may_each_have_an_initial_and_the_same_adjustment(self):
+    def test_two_batches_may_each_have_a_placement_and_the_same_adjustment(self):
         other = services.create_batch(
             self.product.pk, "B-002", 50, self.today - timedelta(days=1), self.manager
         )
         self.post(1, "ADJUSTMENT", None)
         self.post(1, "ADJUSTMENT", None, batch_id=other.pk)
-        self.assertEqual(BirdMovement.objects.filter(type="INITIAL").count(), 2)
+        self.assertEqual(BirdMovement.objects.filter(type="PLACEMENT").count(), 2)
+
+    def test_a_batch_may_have_several_placements(self):
+        self.post(10, "PLACEMENT", None)
+        self.post(20, "PLACEMENT", None)
+        self.assertEqual(BirdMovement.objects.filter(type="PLACEMENT").count(), 3)
 
 
 class LockTests(MovementTestCase):

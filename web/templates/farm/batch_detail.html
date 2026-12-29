@@ -17,7 +17,8 @@
         <div><dt class="text-sm text-gray-600">Product</dt><dd>{{ batch.product_name }}</dd></div>
         <div><dt class="text-sm text-gray-600">Status</dt><dd>{{ batch.status|title }}</dd></div>
         <div><dt class="text-sm text-gray-600">Started</dt><dd>{{ batch.start_date|date:"j M Y" }}</dd></div>
-        <div><dt class="text-sm text-gray-600">Birds at the start</dt><dd>{{ batch.initial_quantity }}</dd></div>
+        <div><dt class="text-sm text-gray-600">Birds placed</dt><dd>{{ figures.birds_placed }}</dd></div>
+        {% if batch.expected_quantity %}<div><dt class="text-sm text-gray-600">Birds expected</dt><dd>{{ batch.expected_quantity }}</dd></div>{% endif %}
         <div class="sm:col-span-2"><dt class="text-sm text-gray-600">Notes</dt><dd>{{ batch.notes|default:"none"|linebreaksbr }}</dd></div>
     </dl>
 </section>

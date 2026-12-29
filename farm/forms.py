@@ -42,7 +42,18 @@ class BatchForm(forms.Form):
     product = forms.TypedChoiceField(coerce=int, choices=())
     code = forms.CharField(max_length=CODE_MAX_LENGTH)
     initial_qty = forms.IntegerField(
-        label="Birds at the start", min_value=1, max_value=MAX_QTY
+        label="Birds placed at the start",
+        min_value=1,
+        max_value=MAX_QTY,
+        required=False,
+        help_text="Optional. You can place birds later.",
+    )
+    expected_quantity = forms.IntegerField(
+        label="Birds expected",
+        min_value=1,
+        max_value=MAX_QTY,
+        required=False,
+        help_text="Optional. A planning note only.",
     )
     start_date = forms.DateField(
         widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),

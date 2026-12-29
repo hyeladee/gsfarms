@@ -23,7 +23,7 @@ from farm.models import (
 def find_problems() -> list[IntegrityProblem]:
     return [
         *_stock(),
-        *_initial_movements(),
+        *_placements(),
         *_quarantine_links(),
         *_dates(),
         *_audit(),
@@ -70,32 +70,39 @@ def _stock() -> list[IntegrityProblem]:
     )
 
 
-def _initial_movements() -> list[IntegrityProblem]:
-    """Each batch has exactly one INITIAL movement, equal to its initial_quantity."""
-    initial = dict(Batch.objects.values_list("pk", "initial_quantity"))
-    rows = (
-        BirdMovement.objects.filter(type=BirdMovement.Type.INITIAL)
-        .values("batch_id")
-        .order_by()
-        .annotate(n=Count("pk"), birds=Sum("quantity"))
+def _placements() -> list[IntegrityProblem]:
+    """
+    Every PLACEMENT_REVERSAL undoes a PLACEMENT of the same batch and the same
+    number of birds. (The VOID audit entry is checked in _audit.)
+    """
+    Type = BirdMovement.Type
+    placements = {
+        pk: (batch_id, quantity)
+        for pk, batch_id, quantity in BirdMovement.objects.filter(
+            type=Type.PLACEMENT
+        ).values_list("pk", "batch_id", "quantity")
+    }
+    reversals = list(
+        BirdMovement.objects.filter(type=Type.PLACEMENT_REVERSAL).values_list(
+            "pk", "batch_id", "quantity", "reference_id"
+        )
     )
-    found = {row["batch_id"]: (row["n"], row["birds"]) for row in rows}
-    missing = [pk for pk in initial if pk not in found]
-    several = [pk for pk, (n, _) in found.items() if n > 1]
-    wrong = [
+    orphan = [pk for pk, _, _, ref in reversals if ref not in placements]
+    mismatch = [
         pk
-        for pk, (n, birds) in found.items()
-        if n == 1 and birds != initial.get(pk)
+        for pk, batch_id, quantity, ref in reversals
+        if ref in placements and placements[ref] != (batch_id, -quantity)
     ]
     return collect(
-        problem_for("stock.initial_missing", "batches with no INITIAL movement", missing),
         problem_for(
-            "stock.initial_repeated", "batches with more than one INITIAL movement", several
+            "stock.placement_reversal_orphan",
+            "placement reversals that undo no placement",
+            orphan,
         ),
         problem_for(
-            "stock.initial_mismatch",
-            "batches whose INITIAL movement differs from initial_quantity",
-            wrong,
+            "stock.placement_reversal_mismatch",
+            "placement reversals that differ from their placement",
+            mismatch,
         ),
     )
 
@@ -157,8 +164,16 @@ def _dates() -> list[IntegrityProblem]:
     )
 
 
+def _voided_placements() -> list[int]:
+    return list(
+        BirdMovement.objects.filter(
+            type=BirdMovement.Type.PLACEMENT_REVERSAL
+        ).values_list("reference_id", flat=True)
+    )
+
+
 def _audit() -> list[IntegrityProblem]:
-    """Every row has a CREATE audit entry; every voided mortality has a VOID entry."""
+    """Every row has a CREATE audit entry; every voided mortality or placement has a VOID entry."""
 
     def ids(model, **where):
         return list(model.objects.filter(**where).values_list("pk", flat=True))
@@ -167,10 +182,16 @@ def _audit() -> list[IntegrityProblem]:
     for entity, model in (
         ("PRODUCT", Product),
         ("BATCH", Batch),
-        ("BIRD_MOVEMENT", BirdMovement),
         ("QUARANTINE_EVENT", QuarantineEvent),
     ):
         problems += audit_gaps(entity, ids(model), [], audit_actions(entity))
+    # A placement that was taken back has its VOID entry, on the placement.
+    problems += audit_gaps(
+        "BIRD_MOVEMENT",
+        ids(BirdMovement),
+        ids(BirdMovement, type=BirdMovement.Type.PLACEMENT, pk__in=_voided_placements()),
+        audit_actions("BIRD_MOVEMENT"),
+    )
     problems += audit_gaps(
         "MORTALITY",
         ids(MortalityRecord),

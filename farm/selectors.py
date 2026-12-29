@@ -5,6 +5,7 @@ Read-only: no transaction, no audit entry, no permission check. Each derived
 figure is defined here, once (§2.1, principle 3).
 """
 
+import datetime
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -37,6 +38,10 @@ _QUARANTINE_SIGN = Case(
     output_field=IntegerField(),
 )
 _RATE_STEP = Decimal("0.0001")
+_PLACEMENT_TYPES = [
+    BirdMovement.Type.PLACEMENT,
+    BirdMovement.Type.PLACEMENT_REVERSAL,
+]
 
 
 def live_quantity(batch_id: int) -> int:
@@ -115,23 +120,75 @@ def quarantine_totals(batch_id: int) -> QuarantineTotals:
 def mortality_rate(batch_id: int) -> Decimal:
     """
     Birds that died, as a fraction of the birds placed (§5.2): the POSTED
-    mortality records over initial_quantity, to 4 decimal places. Reporting
-    only, never used to validate anything. A voided record is ignored.
+    mortality records over birds_placed, to 4 decimal places (0.0000 when no
+    birds were placed). Reporting only, never used to validate anything. A
+    voided record is ignored.
     """
-    initial = (
-        Batch.objects.filter(pk=batch_id)
-        .values_list("initial_quantity", flat=True)
-        .first()
-    )
-    if initial is None:
+    if not Batch.objects.filter(pk=batch_id).exists():
         raise NotFound("Batch", batch_id)
+    initial = birds_placed(batch_id)
     died = MortalityRecord.objects.filter(
         batch_id=batch_id, status=MortalityRecord.Status.POSTED
     ).aggregate(total=Coalesce(Sum("quantity"), 0))["total"]
     return _rate(died, initial)
 
 
+def birds_placed(batch_id: int) -> int:
+    """Birds put into the batch: PLACEMENT minus PLACEMENT_REVERSAL (§5.2)."""
+    return BirdMovement.objects.filter(
+        batch_id=batch_id, type__in=_PLACEMENT_TYPES
+    ).aggregate(total=Coalesce(Sum("quantity"), 0))["total"]
+
+
+def earliest_batch_activity(batch_id: int) -> datetime.date | None:
+    """
+    The date of the earliest event still standing on the batch (§5.2), or None
+    if there is none. A voided event and the entry that voids it are both
+    ignored. Used to refuse a start date later than the batch's own activity.
+    """
+    Type = BirdMovement.Type
+    pairs = {
+        Type.PLACEMENT: Type.PLACEMENT_REVERSAL,
+        Type.SALE: Type.SALE_REVERSAL,
+        Type.RETURN: Type.RETURN_REVERSAL,
+        Type.MORTALITY: Type.MORTALITY_REVERSAL,
+    }
+    rows = list(
+        BirdMovement.objects.filter(batch_id=batch_id).values_list(
+            "pk", "type", "reference_id", "date"
+        )
+    )
+    reversed_ = {
+        (kind, reference) for _, kind, reference, _ in rows if kind in pairs.values()
+    }
+    dates = []
+    for pk, kind, reference, day in rows:
+        if kind == Type.ADJUSTMENT:
+            dates.append(day)
+        elif kind in pairs:
+            # A placement is reversed by its movement id; the others by the
+            # id of the sale item, return or death that they share.
+            key = pk if kind == Type.PLACEMENT else reference
+            if (pairs[kind], key) not in reversed_:
+                dates.append(day)
+    voided = set(
+        QuarantineEvent.objects.filter(
+            batch_id=batch_id, type=QuarantineEvent.Type.VOID
+        ).values_list("origin_id", flat=True)
+    )
+    dates.extend(
+        QuarantineEvent.objects.filter(
+            batch_id=batch_id, type=QuarantineEvent.Type.START
+        )
+        .exclude(pk__in=voided)
+        .values_list("date", flat=True)
+    )
+    return min(dates) if dates else None
+
+
 def _rate(died: int, initial: int) -> Decimal:
+    if initial <= 0:
+        return Decimal(0).quantize(_RATE_STEP)
     return (Decimal(died) / Decimal(initial)).quantize(
         _RATE_STEP, rounding=ROUND_HALF_UP
     )
@@ -236,7 +293,7 @@ def batch_list(
             product_id=b.product_id,
             product_name=b.product.name,
             start_date=b.start_date,
-            initial_quantity=b.initial_quantity,
+            expected_quantity=b.expected_quantity,
             status=b.status,
         ),
     )
@@ -252,7 +309,7 @@ def batch_detail(batch_id: int) -> BatchDetail:
         product_id=batch.product_id,
         product_name=batch.product.name,
         start_date=batch.start_date,
-        initial_quantity=batch.initial_quantity,
+        expected_quantity=batch.expected_quantity,
         status=batch.status,
         notes=batch.notes,
         created_at=batch.created_at,
@@ -432,10 +489,21 @@ def batch_figures(batch_ids: Iterable[int]) -> dict[int, BatchFigures]:
     live, quarantined, available quantity and mortality rate for every batch
     asked for, in four queries. An id that is not a batch is left out.
     """
-    initial = dict(
-        Batch.objects.filter(pk__in=set(batch_ids)).values_list("pk", "initial_quantity")
+    initial = set(
+        Batch.objects.filter(pk__in=set(batch_ids)).values_list("pk", flat=True)
     )
-    live = _sum_by(BirdMovement.objects.filter(batch_id__in=initial), "batch_id", "quantity")
+    # One query gives both the live total and the placed total.
+    movement_rows = (
+        BirdMovement.objects.filter(batch_id__in=initial)
+        .values("batch_id")
+        .order_by()
+        .annotate(
+            live=Sum("quantity"),
+            placed=Sum("quantity", filter=Q(type__in=_PLACEMENT_TYPES)),
+        )
+    )
+    live = {r["batch_id"]: r["live"] for r in movement_rows}
+    placed_by = {r["batch_id"]: r["placed"] or 0 for r in movement_rows}
     quarantined = _sum_by(
         QuarantineEvent.objects.filter(batch_id__in=initial), "batch_id", _QUARANTINE_SIGN
     )
@@ -447,7 +515,8 @@ def batch_figures(batch_ids: Iterable[int]) -> dict[int, BatchFigures]:
         "quantity",
     )
     figures = {}
-    for batch_id, placed in initial.items():
+    for batch_id in initial:
+        placed = placed_by.get(batch_id, 0)
         live_now = live.get(batch_id, 0)
         held = quarantined.get(batch_id, 0)
         figures[batch_id] = BatchFigures(
@@ -456,6 +525,7 @@ def batch_figures(batch_ids: Iterable[int]) -> dict[int, BatchFigures]:
             quarantined_quantity=held,
             available_quantity=live_now - held,
             mortality_rate=_rate(died.get(batch_id, 0), placed),
+            birds_placed=placed,
         )
     return figures
 

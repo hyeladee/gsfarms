@@ -143,7 +143,7 @@ class StartQuarantineTests(QuarantineTestCase):
             ("sick birds", None, self.manager, None),
         )
         self.assertEqual(self.figures(), (1000, 20, 980))
-        self.assertEqual(BirdMovement.objects.count(), 1)  # only INITIAL
+        self.assertEqual(BirdMovement.objects.count(), 1)  # only the PLACEMENT
 
     def test_defaults_to_today(self):
         self.assertEqual(self.start().date, self.today)

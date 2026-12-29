@@ -76,13 +76,13 @@ class BatchFigureTests(FigureWorld):
         # Deaths counted: 12 + 5 = 17 of 1000 placed.
         self.assertEqual(
             got[self.a.pk],
-            BatchFigures(self.a.pk, 953, 35, 918, D("0.0170")),
+            BatchFigures(self.a.pk, 953, 35, 918, D("0.0170"), 1000),
         )
         self.assertEqual(
-            got[self.b.pk], BatchFigures(self.b.pk, 300, 20, 280, D("0.0000"))
+            got[self.b.pk], BatchFigures(self.b.pk, 300, 20, 280, D("0.0000"), 300)
         )
         self.assertEqual(
-            got[self.c.pk], BatchFigures(self.c.pk, 0, 0, 0, D("0.0000"))
+            got[self.c.pk], BatchFigures(self.c.pk, 0, 0, 0, D("0.0000"), 40)
         )
 
     def test_bulk_equals_the_single_record_functions(self):
@@ -96,6 +96,29 @@ class BatchFigureTests(FigureWorld):
                 got[pk].available_quantity, selectors.available_quantity(pk)
             )
             self.assertEqual(got[pk].mortality_rate, selectors.mortality_rate(pk))
+            self.assertEqual(got[pk].birds_placed, selectors.birds_placed(pk))
+
+    def test_birds_placed_counts_placements_less_those_voided(self):
+        # A starts with 1000. Two more placements are made and one is voided.
+        services.place_birds(self.a.pk, 200, None, self.manager)
+        extra = services.place_birds(self.a.pk, 50, None, self.manager)
+        self.assertEqual(selectors.birds_placed(self.a.pk), 1250)
+        services.void_placement(extra.pk, "counted twice", self.manager)
+        self.assertEqual(selectors.birds_placed(self.a.pk), 1200)
+        # Deaths 17 of 1200 placed = 0.0142 (0.014166...).
+        self.assertEqual(selectors.mortality_rate(self.a.pk), D("0.0142"))
+        self.assertEqual(selectors.batch_figures([self.a.pk])[self.a.pk].birds_placed, 1200)
+
+    def test_a_batch_with_no_birds_placed_has_a_zero_rate(self):
+        empty = services.create_batch(
+            self.product.pk, "EMPTY", None, self.today, self.manager
+        )
+        self.assertEqual(selectors.birds_placed(empty.pk), 0)
+        self.assertEqual(selectors.mortality_rate(empty.pk), D("0.0000"))
+        self.assertEqual(
+            selectors.batch_figures([empty.pk])[empty.pk],
+            BatchFigures(empty.pk, 0, 0, 0, D("0.0000"), 0),
+        )
 
     def test_a_voided_mortality_is_ignored(self):
         self.assertEqual(selectors.mortality_rate(self.a.pk), D("0.0170"))

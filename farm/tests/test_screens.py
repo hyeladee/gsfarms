@@ -209,7 +209,11 @@ class BatchScreenTests(ScreenCase):
         later = (today() + timedelta(days=10)).isoformat()
         self.assertEqual(self.post_new(code="B-LATE", start_date=later, status="ACTIVE").status_code, 200)
         self.assertFalse(Batch.objects.filter(code="B-LATE").exists())
-        self.assertEqual(self.post_new(code="B-LATE", start_date=later, status="PLANNED").status_code, 302)
+        # Birds cannot be placed before the batch starts, so none are sent.
+        self.assertEqual(self.post_new(code="B-LATE", start_date=later, status="PLANNED").status_code, 200)
+        self.assertEqual(
+            self.post_new(code="B-LATE", start_date=later, status="PLANNED", initial_qty="").status_code, 302
+        )
         self.assertEqual(Batch.objects.get(code="B-LATE").status, "PLANNED")
 
     def test_wrong_shapes_are_stopped_by_the_form(self):
@@ -334,7 +338,7 @@ class BatchScreenTests(ScreenCase):
         self.assertContains(self.client.get(url), "?movements=2")
         second = self.client.get(url, {"movements": "2"})
         self.assertContains(second, "?movements=1")
-        self.assertContains(second, "Initial")
+        self.assertContains(second, "Birds placed")
 
     def test_the_page_uses_a_fixed_number_of_queries(self):
         self.login(self.manager)

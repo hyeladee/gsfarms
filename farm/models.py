@@ -13,10 +13,10 @@ from common.validators import CODE_MAX_LENGTH, MAX_QTY, NAME_MAX_LENGTH, REASON_
 from farm.shapes import BatchStatus, BirdMovementType, CauseCategory, QuarantineEventType
 
 # Which way each kind of movement moves stock (§5.1). ADJUSTMENT can be either.
-POSITIVE_TYPES = ["INITIAL", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
-NEGATIVE_TYPES = ["SALE", "RETURN_REVERSAL", "MORTALITY"]
+POSITIVE_TYPES = ["PLACEMENT", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
+NEGATIVE_TYPES = ["SALE", "RETURN_REVERSAL", "MORTALITY", "PLACEMENT_REVERSAL"]
 # These two have no record behind them, so their reference_id is empty.
-NO_REFERENCE_TYPES = ["INITIAL", "ADJUSTMENT"]
+NO_REFERENCE_TYPES = ["PLACEMENT", "ADJUSTMENT"]
 
 
 class Product(CreatedAtModel):
@@ -49,7 +49,8 @@ class Batch(CreatedAtModel):
         Product, on_delete=models.PROTECT, related_name="batches"
     )
     start_date = models.DateField()
-    initial_quantity = models.PositiveIntegerField()
+    # A planning note only. It is not stock: birds enter by PLACEMENT movements.
+    expected_quantity = models.PositiveIntegerField(null=True, blank=True)
     status = models.CharField(
         max_length=9, choices=Status.choices, default=Status.ACTIVE
     )
@@ -62,10 +63,9 @@ class Batch(CreatedAtModel):
                 condition=~models.Q(code=""), name="farm_batch_code_not_blank"
             ),
             models.CheckConstraint(
-                condition=models.Q(
-                    initial_quantity__gte=1, initial_quantity__lte=MAX_QTY
-                ),
-                name="farm_batch_initial_quantity_range",
+                condition=models.Q(expected_quantity__isnull=True)
+                | models.Q(expected_quantity__gte=1, expected_quantity__lte=MAX_QTY),
+                name="farm_batch_expected_quantity_range",
             ),
         ]
 
@@ -91,7 +91,11 @@ class BirdMovement(RequestKeyModel, LedgerModel):
     )
 
     class Meta:
-        permissions = [("adjust_stock", "Can make manual stock corrections")]
+        permissions = [
+            ("adjust_stock", "Can make manual stock corrections"),
+            ("place_birds", "Can place birds in a batch"),
+            ("void_placement", "Can void a placement of birds"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=~models.Q(quantity=0),
@@ -120,11 +124,6 @@ class BirdMovement(RequestKeyModel, LedgerModel):
                 fields=["type", "reference_id"],
                 condition=models.Q(reference_id__isnull=False),
                 name="farm_birdmovement_posted_once",
-            ),
-            models.UniqueConstraint(
-                fields=["batch"],
-                condition=models.Q(type="INITIAL"),
-                name="farm_birdmovement_one_initial_per_batch",
             ),
         ]
 

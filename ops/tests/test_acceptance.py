@@ -184,7 +184,7 @@ class Acceptance(TestCase):
         )
         self.eq(2, self.birds(), (1000, 0, 1000))
         initial = BirdMovement.objects.get(batch=self.batch)
-        self.eq(2, (initial.type, initial.quantity), ("INITIAL", 1000))
+        self.eq(2, (initial.type, initial.quantity), ("PLACEMENT", 1000))
 
         self.ok(3, farm_services.quarantine_stock, self.batch.pk, 20, "sick birds", self.admin)
         self.eq(3, self.birds(), (1000, 20, 980))

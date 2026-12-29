@@ -188,6 +188,7 @@ class BatchCreateView(ServiceFormView):
             self.request.user,
             notes=_blank_to_none(data["notes"]),
             status=data["status"],
+            expected_quantity=data["expected_quantity"],
         )
 
     def get_success_url(self):
