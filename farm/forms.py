@@ -75,6 +75,39 @@ class BatchForm(forms.Form):
         self.fields["start_date"].initial = today
 
 
+class BatchEditForm(forms.Form):
+    """Edit a batch. Birds and status have their own forms."""
+
+    product = forms.TypedChoiceField(coerce=int, choices=())
+    code = forms.CharField(max_length=CODE_MAX_LENGTH)
+    start_date = forms.DateField(
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+        input_formats=["%Y-%m-%d"],
+    )
+    expected_quantity = forms.IntegerField(
+        label="Birds expected",
+        min_value=1,
+        max_value=MAX_QTY,
+        required=False,
+        help_text="Optional. A planning note only.",
+    )
+    notes = forms.CharField(
+        max_length=NOTES_MAX_LENGTH, required=False, widget=forms.Textarea(attrs={"rows": 3})
+    )
+
+    def __init__(self, *args, product_choices=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].choices = [(p.id, p.name) for p in product_choices]
+
+
+class PlaceBirdsForm(RequestKeyForm):
+    quantity = forms.IntegerField(label="Birds placed", min_value=1, max_value=MAX_QTY)
+    date = DateField()
+    notes = forms.CharField(
+        max_length=NOTES_MAX_LENGTH, required=False, help_text="Optional, for example the hatchery."
+    )
+
+
 class BatchStatusForm(forms.Form):
     """Every status but the current one. The service decides which changes are legal."""
 

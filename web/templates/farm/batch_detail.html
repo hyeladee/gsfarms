@@ -5,12 +5,17 @@
 <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
     <h1 class="mb-0">Batch {{ batch.code }}</h1>
     <span class="flex gap-2">
+        {% if can_change %}<a href="{% url 'farm:batch_edit' batch.id %}" class="btn-secondary">Edit batch</a>{% endif %}
         {% if can_change %}<a href="{% url 'farm:batch_status' batch.id %}" class="btn-secondary">Change status</a>{% endif %}
+        {% if can_place %}<a href="{% url 'farm:place_birds' batch.id %}" class="btn-secondary">Place birds</a>{% endif %}
         {% if can_adjust %}<a href="{% url 'farm:batch_adjust' batch.id %}" class="btn-secondary">Correct stock</a>{% endif %}
         {% if can_record_mortality %}<a href="{% url 'farm:mortality_new' batch.id %}" class="btn-secondary">Record deaths</a>{% endif %}
         {% if can_quarantine %}<a href="{% url 'farm:quarantine_new' batch.id %}" class="btn-secondary">Start quarantine</a>{% endif %}
     </span>
 </div>
+{% if batch.starts_later %}
+<p class="card mb-4">This batch starts on {{ batch.start_date|date:"j M Y" }}. Birds, deaths, stock corrections and quarantine can be recorded from that day.</p>
+{% endif %}
 <section class="card mb-4">
     <h2>Summary</h2>
     <dl class="grid gap-2 sm:grid-cols-2">
@@ -40,10 +45,17 @@
         {% for m in movements.items %}
         <li class="flex items-center justify-between gap-3 py-2">
             <span>
-                <span class="block">{{ m.type_label }}</span>
+                <span class="block{% if m.is_reversed %} text-gray-500 line-through{% endif %}">{{ m.type_label }}</span>
                 <span class="block text-sm text-gray-600">{{ m.date|date:"j M Y" }} · {{ m.created_by }}{% if m.notes %} · {{ m.notes }}{% endif %}</span>
             </span>
             <span class="font-medium">{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</span>
+            {% if can_void_placement and m.can_be_voided %}
+            <form method="post" action="{% url 'farm:placement_void' m.id %}" class="flex gap-2">
+                {% csrf_token %}
+                <input type="text" name="reason" placeholder="Why void this?" aria-label="Reason for voiding" required />
+                <button type="submit" class="btn-secondary">Void</button>
+            </form>
+            {% endif %}
         </li>
         {% endfor %}
     </ul>

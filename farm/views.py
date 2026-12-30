@@ -10,9 +10,11 @@ from common.views import ScreenMixin, ServiceActionView, ServiceFormView
 from farm import selectors
 from farm.forms import (
     AdjustForm,
+    BatchEditForm,
     BatchForm,
     BatchStatusForm,
     MortalityForm,
+    PlaceBirdsForm,
     ProductEditForm,
     ProductForm,
     QuarantineForm,
@@ -24,13 +26,16 @@ from farm.services import (
     change_batch_status,
     create_batch,
     create_product,
+    place_birds,
     quarantine_stock,
     record_mortality,
     release_quarantine,
+    update_batch,
     update_product,
     void_mortality,
+    void_placement,
 )
-from farm.shapes import BATCH_STATUS_CHOICES, ProductChanges
+from farm.shapes import BATCH_STATUS_CHOICES, BatchChanges, ProductChanges, ProductChoice
 
 
 def _number(value, default: int | None = 1) -> int | None:
@@ -149,6 +154,8 @@ class BatchDetailView(ScreenMixin, TemplateView):
             batch=batch,
             figures=selectors.batch_figures([pk])[pk],
             can_change=user.has_perm("farm.change_batch"),
+            can_place=user.has_perm("farm.place_birds"),
+            can_void_placement=user.has_perm("farm.void_placement"),
             can_adjust=user.has_perm("farm.adjust_stock"),
             can_record_mortality=user.has_perm("farm.record_mortality"),
             can_void_mortality=user.has_perm("farm.void_mortality"),
@@ -211,6 +218,64 @@ class _BatchPageFormView(ServiceFormView):
 
     def get_cancel_url(self):
         return self.get_success_url()
+
+
+class BatchEditView(_BatchPageFormView):
+    permission_required = "farm.change_batch"
+    form_class = BatchEditForm
+    title = "Edit batch"
+    submit_label = "Save changes"
+    success_message = "Batch updated."
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        choices = selectors.product_choices()
+        current = selectors.batch_detail(self.kwargs["pk"])
+        if current.product_id not in {c.id for c in choices}:
+            # The batch's own product may have been switched off since.
+            choices = [*choices, ProductChoice(current.product_id, current.product_name)]
+        kwargs["product_choices"] = choices
+        return kwargs
+
+    def get_initial(self):
+        batch = selectors.batch_detail(self.kwargs["pk"])
+        return {
+            "product": batch.product_id,
+            "code": batch.code,
+            "start_date": batch.start_date,
+            "expected_quantity": batch.expected_quantity,
+            "notes": batch.notes,
+        }
+
+    def call_service(self, form):
+        data = form.cleaned_data
+        changes: BatchChanges = {
+            "product_id": data["product"],
+            "code": data["code"],
+            "start_date": data["start_date"],
+            "expected_quantity": data["expected_quantity"],
+            "notes": _blank_to_none(data["notes"]),
+        }
+        return update_batch(self.kwargs["pk"], changes, self.request.user)
+
+
+class PlaceBirdsView(_BatchPageFormView):
+    permission_required = "farm.place_birds"
+    form_class = PlaceBirdsForm
+    title = "Place birds"
+    submit_label = "Save placement"
+    success_message = "Birds placed."
+
+    def call_service(self, form):
+        data = form.cleaned_data
+        return place_birds(
+            self.kwargs["pk"],
+            data["quantity"],
+            data["date"],
+            self.request.user,
+            notes=_blank_to_none(data["notes"]),
+            request_key=data["request_key"],
+        )
 
 
 class BatchStatusView(_BatchPageFormView):
@@ -338,3 +403,15 @@ class MortalityVoidView(ServiceActionView):
 
     def get_success_url(self):
         return reverse("farm:batch_detail", args=[selectors.get_mortality(self.kwargs["pk"]).batch_id])
+
+
+class PlacementVoidView(ServiceActionView):
+    permission_required = "farm.void_placement"
+    form_class = VoidForm
+    success_message = "Placement voided."
+
+    def call_service(self, form):
+        return void_placement(self.kwargs["pk"], form.cleaned_data["reason"], self.request.user)
+
+    def get_success_url(self):
+        return reverse("farm:batch_detail", args=[selectors.movement_batch_id(self.kwargs["pk"])])

@@ -5,6 +5,7 @@ Read-only: no transaction, no audit entry, no permission check. Each derived
 figure is defined here, once (§2.1, principle 3).
 """
 
+import dataclasses
 import datetime
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
@@ -12,6 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db.models import Case, Count, F, IntegerField, OuterRef, Q, Subquery, Sum, When
 from django.db.models.functions import Coalesce, Lower
 
+from common.dates import today
 from common.errors import NotFound
 from common.integrity import IntegrityProblem
 from common.pagination import DEFAULT_PAGE_SIZE, Page, make_page
@@ -313,6 +315,7 @@ def batch_detail(batch_id: int) -> BatchDetail:
         status=batch.status,
         notes=batch.notes,
         created_at=batch.created_at,
+        starts_later=batch.start_date > today(),
     )
 
 
@@ -329,7 +332,7 @@ def batch_movements(
         .select_related("created_by")
         .order_by("-date", "-pk")
     )
-    return make_page(
+    page_of = make_page(
         movements,
         page,
         page_size,
@@ -343,6 +346,30 @@ def batch_movements(
             created_by=_name_of(m.created_by),
         ),
     )
+    # One more query marks the placements on this page that were voided.
+    placed = [r.id for r in page_of.items if r.type == BirdMovement.Type.PLACEMENT]
+    reversed_ids = set(
+        BirdMovement.objects.filter(
+            type=BirdMovement.Type.PLACEMENT_REVERSAL, reference_id__in=placed
+        ).values_list("reference_id", flat=True)
+    )
+    return dataclasses.replace(
+        page_of,
+        items=tuple(
+            dataclasses.replace(r, is_reversed=True) if r.id in reversed_ids else r
+            for r in page_of.items
+        ),
+    )
+
+
+def movement_batch_id(movement_id: int) -> int:
+    """The batch a bird movement belongs to. NotFound if there is no such movement."""
+    batch_id = (
+        BirdMovement.objects.filter(pk=movement_id).values_list("batch_id", flat=True).first()
+    )
+    if batch_id is None:
+        raise NotFound("Bird movement", movement_id)
+    return batch_id
 
 
 def _incidents(starts: list[QuarantineEvent]) -> list[QuarantineIncident]:

@@ -166,6 +166,7 @@ class BatchDetail:
     status: str
     notes: str
     created_at: datetime.datetime
+    starts_later: bool  # the start date is still in the future
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,12 @@ class MovementRow:
     quantity: int  # signed
     notes: str
     created_by: str  # the user's name
+    is_reversed: bool = False  # a PLACEMENT that has been voided
+
+    @property
+    def can_be_voided(self) -> bool:
+        """A placement that is still standing (the service makes the final call)."""
+        return self.type == BirdMovementType.PLACEMENT and not self.is_reversed
 
 
 @dataclass(frozen=True)
