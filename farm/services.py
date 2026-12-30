@@ -34,10 +34,11 @@ from farm.models import (
 )
 from farm.selectors import (
     available_quantity,
+    earliest_batch_activity,
     quarantine_remaining,
     quarantined_quantity,
 )
-from farm.shapes import ProductChanges
+from farm.shapes import BatchChanges, ProductChanges
 from sales.selectors import batch_has_confirmed_sale
 from users.services import authorize
 
@@ -172,26 +173,42 @@ _ALLOWED_STATUS_CHANGES = {
 def create_batch(
     product_id: int,
     code: str,
-    initial_qty: int,
+    initial_qty: int | None,
     start_date: datetime.date,
     user,
     notes: str | None = None,
     status: str = "ACTIVE",
+    expected_quantity: int | None = None,
 ) -> Batch:
+    """
+    A batch holds no birds. If initial_qty is given, the first placement is
+    posted too, dated the start date; so a batch that has not started cannot
+    have one. expected_quantity is a planning note and is not stock.
+    """
     authorize(user, "farm.add_batch")
     with transaction.atomic():
         fields = {
             "code": _clean_code(code, "code", required=True),
-            "initial_quantity": clean_quantity(initial_qty, "initial_qty"),
             "start_date": _require_date(start_date, "start_date"),
             "status": clean_choice(status, (_PLANNED, _ACTIVE), "status"),
             "notes": clean_text(notes, "notes", max_length=NOTES_MAX_LENGTH),
+            "expected_quantity": (
+                None
+                if expected_quantity is None
+                else clean_quantity(expected_quantity, "expected_quantity")
+            ),
         }
+        placed = None if initial_qty is None else clean_quantity(initial_qty, "initial_qty")
         if fields["start_date"] > today() and fields["status"] != _PLANNED:
             raise ValidationFailed(
                 "start_in_future",
                 "Only a planned batch can start in the future.",
                 "start_date",
+            )
+        if placed is not None and fields["start_date"] > today():
+            raise Conflict(
+                "batch_not_started",
+                "Birds can be placed only once the batch has started.",
             )
         product = Product.objects.filter(pk=product_id).first()
         if product is None:
@@ -207,14 +224,15 @@ def create_batch(
             # Another request saved the same code a moment ago.
             _require_code_free(fields["code"])
             raise
-        post_bird_movement(
-            batch.pk,
-            fields["initial_quantity"],
-            BirdMovement.Type.INITIAL,
-            None,
-            fields["start_date"],
-            user,
-        )
+        if placed is not None:
+            post_bird_movement(
+                batch.pk,
+                placed,
+                BirdMovement.Type.PLACEMENT,
+                None,
+                fields["start_date"],
+                user,
+            )
         log_event(
             user,
             CREATE,
@@ -222,13 +240,190 @@ def create_batch(
             {
                 "product_id": product.pk,
                 "code": fields["code"],
-                "initial_quantity": fields["initial_quantity"],
+                "initial_quantity": placed,
+                "expected_quantity": fields["expected_quantity"],
                 "start_date": fields["start_date"].isoformat(),
                 "status": fields["status"],
                 "notes": fields["notes"],
             },
         )
     return batch
+
+
+_BATCH_FIELDS = (
+    "product_id",
+    "code",
+    "start_date",
+    "notes",
+    "expected_quantity",
+)
+
+
+def update_batch(batch_id: int, changes: BatchChanges, user) -> Batch:
+    """
+    Edit a batch (§5.3). A key left out is not changed. Status has its own
+    service. A closed batch is not edited. The start date cannot move past
+    the earliest event still standing on the batch: void those first.
+    """
+    authorize(user, "farm.change_batch")
+    with transaction.atomic():
+        batch = acquire_batch_lock(batch_id)
+        cleaned = {}
+        for name, value in changes.items():
+            if name not in _BATCH_FIELDS:
+                raise ValidationFailed("unknown_field", "This cannot be changed.", name)
+            if value is None and name not in ("notes", "expected_quantity"):
+                raise ValidationFailed("required", "This field is required.", name)
+            if name == "code":
+                cleaned[name] = _clean_code(value, "code", required=True)
+            elif name == "start_date":
+                cleaned[name] = _require_date(value, "start_date")
+            elif name == "notes":
+                cleaned[name] = clean_text(value, "notes", max_length=NOTES_MAX_LENGTH)
+            elif name == "expected_quantity":
+                cleaned[name] = (
+                    None if value is None else clean_quantity(value, "expected_quantity")
+                )
+            else:
+                cleaned[name] = value
+        if batch.status in (_COMPLETED, _CANCELLED):
+            raise Conflict("batch_closed", f"A {batch.status} batch cannot be edited.")
+        before = {name: getattr(batch, name) for name in cleaned}
+        changed = {n: v for n, v in cleaned.items() if before[n] != v}
+        if not changed:
+            raise ValidationFailed("nothing_to_change", "Nothing was changed.")
+        if "product_id" in changed:
+            if (
+                BirdMovement.objects.filter(batch_id=batch.pk).exists()
+                or batch_has_confirmed_sale(batch.pk)
+            ):
+                raise Conflict(
+                    "product_locked",
+                    "The product cannot change once birds have been placed.",
+                )
+            product = Product.objects.filter(pk=changed["product_id"]).first()
+            if product is None:
+                raise NotFound("Product", changed["product_id"])
+            if not product.is_active:
+                raise Conflict("product_inactive", "This product is not active.")
+        if "start_date" in changed:
+            new = changed["start_date"]
+            if batch.status == _ACTIVE and new > today():
+                raise ValidationFailed(
+                    "start_in_future",
+                    "An active batch cannot start in the future.",
+                    "start_date",
+                )
+            earliest = earliest_batch_activity(batch.pk)
+            if earliest is not None and earliest < new:
+                raise ValidationFailed(
+                    "start_date_after_activity",
+                    f"This batch has activity from {earliest.isoformat()}. "
+                    "Void it first, or choose that date or earlier.",
+                    "start_date",
+                )
+        if "code" in changed:
+            _require_code_free(changed["code"], exclude_pk=batch.pk)
+        for name, value in changed.items():
+            setattr(batch, name, value)
+        try:
+            with transaction.atomic():
+                batch.save(update_fields=list(changed))
+        except IntegrityError:
+            if "code" in changed:
+                _require_code_free(changed["code"], exclude_pk=batch.pk)
+            raise
+        log_event(user, UPDATE, batch, field_changes(before, changed))
+    return batch
+
+
+def _require_started(batch: Batch) -> None:
+    """Birds, deaths, corrections and quarantine need a batch that has begun."""
+    if batch.start_date > today():
+        raise Conflict(
+            "batch_not_started",
+            f"This batch starts on {batch.start_date.isoformat()}. "
+            "Nothing can be recorded on it before then.",
+        )
+
+
+def place_birds(
+    batch_id: int,
+    qty: int,
+    date: datetime.date | None,
+    user,
+    notes: str | None = None,
+    request_key=None,
+) -> BirdMovement:
+    """Put birds into a batch (§5.3): a PLACEMENT. A batch can have several."""
+    authorize(user, "farm.place_birds")
+    quantity = clean_quantity(qty, "qty")
+    key = clean_request_key(request_key)
+
+    def work() -> BirdMovement:
+        batch = acquire_batch_lock(batch_id)
+        if batch.status in (_COMPLETED, _CANCELLED):
+            raise Conflict(
+                "batch_closed", f"Birds cannot be placed in a {batch.status} batch."
+            )
+        _require_started(batch)
+        day = clean_farm_date(date, not_before=batch.start_date)
+        return post_bird_movement(
+            batch.pk,
+            quantity,
+            BirdMovement.Type.PLACEMENT,
+            None,
+            day,
+            user,
+            notes=notes,
+            request_key=key,
+        )
+
+    return run_once(BirdMovement, key, work)
+
+
+def void_placement(movement_id: int, reason: str, user) -> BirdMovement:
+    """
+    Take a placement back (§5.3), dated today. Refused if the birds are no
+    longer there to take: they were sold, died or are in quarantine.
+    """
+    authorize(user, "farm.void_placement")
+    why = clean_reason(reason, "reason")
+    with transaction.atomic():
+        placement = BirdMovement.objects.filter(pk=movement_id).first()
+        if placement is None:
+            raise NotFound("BirdMovement", movement_id)
+        if placement.type != BirdMovement.Type.PLACEMENT:
+            raise ValidationFailed(
+                "not_a_placement", "That is not a placement of birds.", "movement_id"
+            )
+        acquire_batch_lock(placement.batch_id)
+        if BirdMovement.objects.filter(
+            type=BirdMovement.Type.PLACEMENT_REVERSAL, reference_id=placement.pk
+        ).exists():
+            raise Conflict("already_voided", "This placement is already voided.")
+        if available_quantity(placement.batch_id) < placement.quantity:
+            raise Conflict(
+                "placement_birds_gone",
+                "These birds are no longer all in the batch: some were sold, "
+                "died or are in quarantine. Deal with those first.",
+            )
+        reversal = post_bird_movement(
+            placement.batch_id,
+            -placement.quantity,
+            BirdMovement.Type.PLACEMENT_REVERSAL,
+            placement.pk,
+            today(),
+            user,
+            notes=why,
+        )
+        log_event(
+            user,
+            VOID,
+            placement,
+            {"void_reason": why, "reversal_id": reversal.pk},
+        )
+    return reversal
 
 
 def change_batch_status(batch_id: int, new_status: str, user) -> Batch:
@@ -367,6 +562,7 @@ def record_mortality(
 
     def work() -> MortalityRecord:
         batch = acquire_batch_lock(batch_id)
+        _require_started(batch)
         start = None
         if from_quarantine_id is not None:
             start = _get_start(from_quarantine_id, "from_quarantine_id")
@@ -437,8 +633,9 @@ def record_mortality(
 
 def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
     """
-    Void a mortality recorded by mistake and put its birds back (§5.3). A
-    mortality recorded from quarantine cannot be voided in V1: use adjust_stock.
+    Void a mortality recorded by mistake and put its birds back (§5.3). If the
+    birds died in quarantine, they go back into that quarantine (a DIED_REVERSAL
+    event), so they can be released or recorded again.
     """
     authorize(user, "farm.void_mortality")
     why = clean_reason(reason, "reason")
@@ -452,14 +649,13 @@ def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
         record = MortalityRecord.objects.select_for_update().get(pk=mortality_id)
         if record.status != MortalityRecord.Status.POSTED:
             raise Conflict("already_voided", "This record is already voided.")
-        if QuarantineEvent.objects.filter(
-            type=QuarantineEvent.Type.DIED, reference_id=record.pk
-        ).exists():
-            raise Conflict(
-                "mortality_from_quarantine",
-                "A mortality recorded from quarantine cannot be voided. "
-                "Correct it with a stock adjustment and a note.",
-            )
+        died = (
+            QuarantineEvent.objects.select_related("origin")
+            .filter(type=QuarantineEvent.Type.DIED, reference_id=record.pk)
+            .first()
+        )
+        # The stock goes up first, then the quarantine takes the birds back, so
+        # the available figure never dips below zero on the way.
         post_bird_movement(
             record.batch_id,
             record.quantity,
@@ -468,6 +664,17 @@ def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
             today(),
             user,
         )
+        if died is not None:
+            _write_quarantine_event(
+                user,
+                record.batch_id,
+                QuarantineEvent.Type.DIED_REVERSAL,
+                died.quantity,
+                today(),
+                origin=died.origin,
+                reason=why,
+                reference_id=record.pk,
+            )
         record.mark_voided(user=user, reason=why)
         log_event(
             user,
@@ -494,6 +701,7 @@ def adjust_stock(
 
     def work() -> BirdMovement:
         batch = acquire_batch_lock(batch_id)
+        _require_started(batch)
         day = clean_farm_date(date, not_before=batch.start_date)
         if quantity < 0 and available_quantity(batch.pk) + quantity < 0:
             raise Conflict(
@@ -556,6 +764,7 @@ def start_quarantine(
     )
     key = clean_request_key(request_key)
     batch = acquire_batch_lock(batch_id)
+    _require_started(batch)
     day = clean_farm_date(date, not_before=batch.start_date)
     if quantity > available_quantity(batch.pk):
         raise Conflict("insufficient_stock", "There are not enough birds available.")
@@ -714,9 +923,9 @@ def _require_date(value: datetime.date, field: str) -> datetime.date:
     return value
 
 
-def _require_code_free(code: str) -> None:
+def _require_code_free(code: str, exclude_pk: int | None = None) -> None:
     """Refuse a batch code another batch has, and say which batch."""
-    other = Batch.objects.filter(code__iexact=code).first()
+    other = Batch.objects.exclude(pk=exclude_pk).filter(code__iexact=code).first()
     if other is not None:
         raise Conflict(
             "code_taken", f"That batch code is already used (batch {other.pk})."

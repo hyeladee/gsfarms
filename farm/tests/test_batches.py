@@ -32,11 +32,15 @@ class BatchTestCase(FarmTestCase):
         self.today = today()
         self.count = 0
 
-    def create(self, code=None, qty=1000, start=None, **kwargs):
+    def create(self, code=None, qty="auto", start=None, **kwargs):
         if code is None:
             self.count += 1
             code = f"B-{self.count:03d}"
         start = self.today - timedelta(days=3) if start is None else start
+        if qty == "auto":
+            # A batch that has not started cannot hold birds yet.
+            later = type(start) is datetime.date and start > self.today
+            qty = None if later else 1000
         return services.create_batch(
             self.product.pk, code, qty, start, self.manager, **kwargs
         )
@@ -125,19 +129,19 @@ class PermissionTests(BatchTestCase):
 
 
 class CreateBatchTests(BatchTestCase):
-    def test_saves_the_batch_and_its_opening_movement(self):
+    def test_saves_the_batch_and_its_first_placement(self):
         start = self.today - timedelta(days=3)
         batch = self.create(" br-7 ", 1000, start, notes=" first lot ")
         batch.refresh_from_db()
         self.assertEqual(
-            (batch.code, batch.product, batch.start_date, batch.initial_quantity),
-            ("BR-7", self.product, start, 1000),
+            (batch.code, batch.product, batch.start_date, batch.expected_quantity),
+            ("BR-7", self.product, start, None),
         )
         self.assertEqual((batch.status, batch.notes), ("ACTIVE", "first lot"))
         movement = BirdMovement.objects.get()
         self.assertEqual(
             (movement.batch, movement.quantity, movement.type, movement.reference_id),
-            (batch, 1000, "INITIAL", None),
+            (batch, 1000, "PLACEMENT", None),
         )
         self.assertEqual((movement.date, movement.created_by), (start, self.manager))
         self.assertIsNone(movement.request_key)
@@ -163,16 +167,35 @@ class CreateBatchTests(BatchTestCase):
                 "product_id": self.product.pk,
                 "code": "B-7",
                 "initial_quantity": 1000,
+                "expected_quantity": None,
                 "start_date": batch.start_date.isoformat(),
                 "status": "ACTIVE",
                 "notes": "",
             },
         )
 
-    def test_a_planned_batch_may_start_later_and_its_birds_count_as_live(self):
-        batch = self.create(qty=500, start=self.today + timedelta(days=10), status="PLANNED")
+    def test_a_planned_batch_may_start_later_and_holds_no_birds(self):
+        batch = self.create(start=self.today + timedelta(days=10), status="PLANNED")
         self.assertEqual(batch.status, "PLANNED")
-        self.assertEqual(live_quantity(batch.pk), 500)
+        self.assertEqual(live_quantity(batch.pk), 0)
+        self.assertEqual(BirdMovement.objects.count(), 0)
+
+    def test_a_batch_may_be_made_with_no_birds_and_an_expected_number(self):
+        batch = self.create(qty=None, expected_quantity=800)
+        self.assertEqual(batch.expected_quantity, 800)
+        self.assertEqual(live_quantity(batch.pk), 0)
+        self.assertEqual(BirdMovement.objects.count(), 0)
+
+    def test_birds_cannot_be_placed_in_a_batch_that_has_not_started(self):
+        self.assert_refused(
+            Conflict,
+            "batch_not_started",
+            self.create,
+            qty=500,
+            start=self.today + timedelta(days=10),
+            status="PLANNED",
+        )
+        self.assertEqual(Batch.objects.count(), 0)
 
     def test_an_active_batch_cannot_start_later(self):
         error = self.assert_refused(
@@ -355,14 +378,13 @@ class DatabaseTests(BatchTestCase):
         for fields in (
             {"code": ""},
             {"code": "b-001"},
-            {"code": "B-2", "initial_quantity": 0},
-            {"code": "B-3", "initial_quantity": 1_000_001},
+            {"code": "B-2", "expected_quantity": 0},
+            {"code": "B-3", "expected_quantity": 1_000_001},
         ):
             with self.subTest(fields=fields):
                 row = {
                     "product": self.product,
                     "start_date": self.today,
-                    "initial_quantity": 5,
                     **fields,
                 }
                 with self.assertRaises(IntegrityError), transaction.atomic():

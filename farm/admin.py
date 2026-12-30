@@ -13,7 +13,7 @@ class ProductAdmin(ReadOnlyAdmin):
 
 @admin.register(Batch)
 class BatchAdmin(ReadOnlyAdmin):
-    list_display = ("code", "product", "start_date", "initial_quantity", "status")
+    list_display = ("code", "product", "start_date", "expected_quantity", "status")
     list_filter = ("status",)
     list_select_related = ("product",)
     search_fields = ("code",)

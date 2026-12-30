@@ -10,12 +10,13 @@ from django.db.models.functions import Lower
 
 from common.models import CreatedAtModel, LedgerModel, RequestKeyModel, VoidMarkerModel
 from common.validators import CODE_MAX_LENGTH, MAX_QTY, NAME_MAX_LENGTH, REASON_MAX_LENGTH
+from farm.shapes import BatchStatus, BirdMovementType, CauseCategory, QuarantineEventType
 
 # Which way each kind of movement moves stock (§5.1). ADJUSTMENT can be either.
-POSITIVE_TYPES = ["INITIAL", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
-NEGATIVE_TYPES = ["SALE", "RETURN_REVERSAL", "MORTALITY"]
+POSITIVE_TYPES = ["PLACEMENT", "RETURN", "SALE_REVERSAL", "MORTALITY_REVERSAL"]
+NEGATIVE_TYPES = ["SALE", "RETURN_REVERSAL", "MORTALITY", "PLACEMENT_REVERSAL"]
 # These two have no record behind them, so their reference_id is empty.
-NO_REFERENCE_TYPES = ["INITIAL", "ADJUSTMENT"]
+NO_REFERENCE_TYPES = ["PLACEMENT", "ADJUSTMENT"]
 
 
 class Product(CreatedAtModel):
@@ -41,18 +42,15 @@ class Product(CreatedAtModel):
 
 
 class Batch(CreatedAtModel):
-    class Status(models.TextChoices):
-        PLANNED = "PLANNED", "Planned"
-        ACTIVE = "ACTIVE", "Active"
-        COMPLETED = "COMPLETED", "Completed"
-        CANCELLED = "CANCELLED", "Cancelled"
+    Status = BatchStatus
 
     code = models.CharField(max_length=CODE_MAX_LENGTH)
     product = models.ForeignKey(
         Product, on_delete=models.PROTECT, related_name="batches"
     )
     start_date = models.DateField()
-    initial_quantity = models.PositiveIntegerField()
+    # A planning note only. It is not stock: birds enter by PLACEMENT movements.
+    expected_quantity = models.PositiveIntegerField(null=True, blank=True)
     status = models.CharField(
         max_length=9, choices=Status.choices, default=Status.ACTIVE
     )
@@ -65,10 +63,9 @@ class Batch(CreatedAtModel):
                 condition=~models.Q(code=""), name="farm_batch_code_not_blank"
             ),
             models.CheckConstraint(
-                condition=models.Q(
-                    initial_quantity__gte=1, initial_quantity__lte=MAX_QTY
-                ),
-                name="farm_batch_initial_quantity_range",
+                condition=models.Q(expected_quantity__isnull=True)
+                | models.Q(expected_quantity__gte=1, expected_quantity__lte=MAX_QTY),
+                name="farm_batch_expected_quantity_range",
             ),
         ]
 
@@ -79,15 +76,7 @@ class Batch(CreatedAtModel):
 class BirdMovement(RequestKeyModel, LedgerModel):
     """The bird-movement ledger. Rows are written only by post_bird_movement()."""
 
-    class Type(models.TextChoices):
-        INITIAL = "INITIAL", "Initial"
-        SALE = "SALE", "Sale"
-        SALE_REVERSAL = "SALE_REVERSAL", "Sale reversal"
-        RETURN = "RETURN", "Return"
-        RETURN_REVERSAL = "RETURN_REVERSAL", "Return reversal"
-        MORTALITY = "MORTALITY", "Mortality"
-        MORTALITY_REVERSAL = "MORTALITY_REVERSAL", "Mortality reversal"
-        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+    Type = BirdMovementType
 
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="movements")
     quantity = models.IntegerField()
@@ -102,7 +91,11 @@ class BirdMovement(RequestKeyModel, LedgerModel):
     )
 
     class Meta:
-        permissions = [("adjust_stock", "Can make manual stock corrections")]
+        permissions = [
+            ("adjust_stock", "Can make manual stock corrections"),
+            ("place_birds", "Can place birds in a batch"),
+            ("void_placement", "Can void a placement of birds"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=~models.Q(quantity=0),
@@ -132,11 +125,6 @@ class BirdMovement(RequestKeyModel, LedgerModel):
                 condition=models.Q(reference_id__isnull=False),
                 name="farm_birdmovement_posted_once",
             ),
-            models.UniqueConstraint(
-                fields=["batch"],
-                condition=models.Q(type="INITIAL"),
-                name="farm_birdmovement_one_initial_per_batch",
-            ),
         ]
 
     def __str__(self):
@@ -146,12 +134,7 @@ class BirdMovement(RequestKeyModel, LedgerModel):
 class MortalityRecord(RequestKeyModel, VoidMarkerModel):
     """Birds that died. Written by record_mortality(), voided by void_mortality()."""
 
-    class CauseCategory(models.TextChoices):
-        DISEASE = "DISEASE", "Disease"
-        HEAT = "HEAT", "Heat"
-        INJURY = "INJURY", "Injury"
-        UNKNOWN = "UNKNOWN", "Unknown"
-        OTHER = "OTHER", "Other"
+    CauseCategory = CauseCategory
 
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT, related_name="mortalities")
     quantity = models.PositiveIntegerField()
@@ -183,20 +166,17 @@ class MortalityRecord(RequestKeyModel, VoidMarkerModel):
 class QuarantineEvent(RequestKeyModel, LedgerModel):
     """
     The quarantine ledger. Each START is one incident. Birds leave it by a
-    RELEASE, a DIED or a VOID event that points back at the START (§5.1).
+    RELEASE, a DIED or a VOID event that points back at the START, and a
+    DIED_REVERSAL puts the birds of a voided death back into it (§5.1).
     Rows are written only by farm.services.
     """
 
-    class Type(models.TextChoices):
-        START = "START", "Start"
-        RELEASE = "RELEASE", "Release"
-        DIED = "DIED", "Died"
-        VOID = "VOID", "Void"
+    Type = QuarantineEventType
 
     batch = models.ForeignKey(
         Batch, on_delete=models.PROTECT, related_name="quarantine_events"
     )
-    type = models.CharField(max_length=7, choices=Type.choices)
+    type = models.CharField(max_length=13, choices=Type.choices)
     quantity = models.PositiveIntegerField()
     # Empty for START. For every other type, the START it belongs to.
     origin = models.ForeignKey(
@@ -208,7 +188,8 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
     )
     date = models.DateField()
     reason = models.TextField(blank=True)
-    # START from a return and its VOID: the SaleReturnItem. DIED: the MortalityRecord.
+    # START from a return and its VOID: the SaleReturnItem. DIED and
+    # DIED_REVERSAL: the MortalityRecord.
     reference_id = models.PositiveIntegerField(null=True, blank=True)
     notes = models.TextField(blank=True)
     created_by = models.ForeignKey(
@@ -232,13 +213,14 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
                 ),
                 name="farm_quarantineevent_origin_rule",
             ),
-            # DIED and VOID always say which record they belong to. RELEASE never does.
+            # DIED, DIED_REVERSAL and VOID always say which record they belong
+            # to. RELEASE never does.
             models.CheckConstraint(
                 condition=(
                     models.Q(type="START")
                     | (models.Q(type="RELEASE", reference_id__isnull=True))
                     | (
-                        models.Q(type__in=["DIED", "VOID"])
+                        models.Q(type__in=["DIED", "DIED_REVERSAL", "VOID"])
                         & models.Q(reference_id__isnull=False)
                     )
                 ),
@@ -253,6 +235,11 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
                 fields=["reference_id"],
                 condition=models.Q(type="DIED"),
                 name="farm_quarantineevent_one_died_per_mortality",
+            ),
+            models.UniqueConstraint(
+                fields=["reference_id"],
+                condition=models.Q(type="DIED_REVERSAL"),
+                name="farm_quarantineevent_one_died_reversal_per_mortality",
             ),
         ]
 

@@ -30,6 +30,7 @@ _VIEW_MORTALITY = frozenset({"farm.view_mortalityrecord"})
 _RECORD_MORTALITY = frozenset({"farm.record_mortality"}) | _VIEW_MORTALITY
 _MANAGE_MORTALITY = frozenset({"farm.void_mortality"}) | _RECORD_MORTALITY
 _ADJUST_STOCK = frozenset({"farm.adjust_stock"})
+_PLACE_BIRDS = frozenset({"farm.place_birds", "farm.void_placement"}) | _VIEW_MOVEMENTS
 _VIEW_QUARANTINE = frozenset({"farm.view_quarantineevent"})
 _START_QUARANTINE = frozenset({"farm.quarantine_stock"}) | _VIEW_QUARANTINE
 _MANAGE_QUARANTINE = frozenset({"farm.release_quarantine"}) | _START_QUARANTINE
@@ -81,6 +82,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_MOVEMENTS
     | _MANAGE_MORTALITY
     | _ADJUST_STOCK
+    | _PLACE_BIRDS
     | _MANAGE_QUARANTINE
     | _CONFIRM_SALES
     | _MANAGE_RETURNS
@@ -101,6 +103,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     | _VIEW_MOVEMENTS
     | _MANAGE_MORTALITY
     | _ADJUST_STOCK
+    | _PLACE_BIRDS
     | _MANAGE_QUARANTINE,
     FARM_STAFF: _VIEW_PRODUCTS
     | _VIEW_BATCHES

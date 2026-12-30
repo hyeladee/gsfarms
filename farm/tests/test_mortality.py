@@ -181,13 +181,13 @@ class RecordMortalityTests(MortalityTestCase):
         planned = services.create_batch(
             self.product.pk,
             "B-002",
-            50,
+            None,
             self.today + timedelta(days=3),
             self.manager,
             status="PLANNED",
         )
         self.assert_refused(
-            ValidationFailed, "date_too_early", self.record, batch_id=planned.pk
+            Conflict, "batch_not_started", self.record, batch_id=planned.pk
         )
 
     def test_works_on_a_batch_in_any_status(self):
@@ -256,7 +256,7 @@ class VoidMortalityTests(MortalityTestCase):
             AuditLog.objects.filter(
                 entity_type="BIRD_MOVEMENT", action="CREATE"
             ).count(),
-            3,  # INITIAL, MORTALITY, MORTALITY_REVERSAL
+            3,  # PLACEMENT, MORTALITY, MORTALITY_REVERSAL
         )
 
     def test_a_record_is_voided_only_once(self):

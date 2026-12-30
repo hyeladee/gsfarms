@@ -22,5 +22,6 @@ urlpatterns = [
     path("", include("web.urls", namespace="web")),
     path("users/", include("users.urls", namespace="users")),
     path("customers/", include("crm.urls", namespace="crm")),
+    path("farm/", include("farm.urls", namespace="farm")),
     path("admin/", admin.site.urls),
 ]

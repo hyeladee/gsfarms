@@ -51,6 +51,10 @@ class IntegrityWorld(SalesFigureTestCase):
         self.other_batch = farm_services.create_batch(
             self.product.pk, "Other", 50, self.today - datetime.timedelta(days=5), self.admin
         )
+        # A placement that was taken back: a PLACEMENT and its reversal.
+        placed = farm_services.place_birds(self.other_batch.pk, 7, None, self.admin)
+        self.voided_placement = placed
+        self.reversal = farm_services.void_placement(placed.pk, "wrong count", self.admin)
         self.incident = farm_services.quarantine_stock(
             self.batch.pk, 20, "sick birds", self.admin
         )
@@ -157,36 +161,19 @@ class FarmFactsTests(IntegrityWorld):
         self.assertFound("stock.available_above_live")
         self.assertFound("quarantine.remaining_negative", self.incident.pk)
 
-    def test_the_initial_movement_differs(self):
+    def test_a_placement_reversal_that_undoes_nothing(self):
         self.damage(
-            "UPDATE farm_birdmovement SET quantity=quantity+1 "
-            "WHERE type='INITIAL' AND batch_id=%s",
-            self.other_batch.pk,
+            "UPDATE farm_birdmovement SET reference_id=999999 WHERE id=%s",
+            self.reversal.pk,
         )
-        self.assertFound("stock.initial_mismatch", self.other_batch.pk)
+        self.assertFound("stock.placement_reversal_orphan", self.reversal.pk)
 
-    def test_the_initial_movement_is_missing(self):
+    def test_a_placement_reversal_that_differs_from_its_placement(self):
         self.damage(
-            "DELETE FROM farm_birdmovement WHERE type='INITIAL' AND batch_id=%s",
-            self.other_batch.pk,
+            "UPDATE farm_birdmovement SET quantity=quantity-1 WHERE id=%s",
+            self.reversal.pk,
         )
-        self.assertFound("stock.initial_missing", self.other_batch.pk)
-
-    def test_two_initial_movements(self):
-        self.settle()
-        self.run_sql("DROP INDEX IF EXISTS farm_birdmovement_one_initial_per_batch")
-        self.run_sql(
-            "ALTER TABLE farm_birdmovement DROP CONSTRAINT IF EXISTS "
-            "farm_birdmovement_one_per_type_and_reference"
-        )
-        self.damage(
-            "INSERT INTO farm_birdmovement (batch_id, quantity, type, reference_id, date, "
-            "notes, created_at, created_by_id, request_key) "
-            "SELECT batch_id, quantity, type, reference_id, date, notes, created_at, "
-            "created_by_id, NULL FROM farm_birdmovement WHERE type='INITIAL' AND batch_id=%s",
-            self.other_batch.pk,
-        )
-        self.assertFound("stock.initial_repeated", self.other_batch.pk)
+        self.assertFound("stock.placement_reversal_mismatch", self.reversal.pk)
 
     def test_a_release_on_another_batch(self):
         self.damage(
@@ -235,6 +222,7 @@ class FarmFactsTests(IntegrityWorld):
             ("PRODUCT", self.product.pk, "CREATE", "audit.missing_create"),
             ("MORTALITY", self.died.pk, "CREATE", "audit.missing_create"),
             ("MORTALITY", self.voided_death.pk, "VOID", "audit.missing_void"),
+            ("BIRD_MOVEMENT", self.voided_placement.pk, "VOID", "audit.missing_void"),
         ):
             with self.subTest(entity, action=action):
                 self.damage(
