@@ -108,26 +108,44 @@ def _placements() -> list[IntegrityProblem]:
 
 
 def _quarantine_links() -> list[IntegrityProblem]:
-    """RELEASE, DIED and VOID events sit on their START's batch; DIED has its mortality."""
+    """RELEASE, DIED, DIED_REVERSAL and VOID events sit on their START's batch; DIED has its mortality, and a voided one has its reversal."""
     other_batch = QuarantineEvent.objects.filter(origin__isnull=False).exclude(
         batch_id=F("origin__batch_id")
     )
+    Type = QuarantineEvent.Type
     died = list(
-        QuarantineEvent.objects.filter(type=QuarantineEvent.Type.DIED).values_list(
+        QuarantineEvent.objects.filter(type=Type.DIED).values_list(
             "pk", "batch_id", "quantity", "reference_id"
         )
     )
+    reversals = list(
+        QuarantineEvent.objects.filter(type=Type.DIED_REVERSAL).values_list(
+            "pk", "batch_id", "quantity", "reference_id"
+        )
+    )
+    references = {r for *_, r in died + reversals if r is not None}
     mortalities = {
         pk: (batch_id, quantity, status)
         for pk, batch_id, quantity, status in MortalityRecord.objects.filter(
-            pk__in={reference for *_, reference in died if reference is not None}
+            pk__in=references
         ).values_list("pk", "batch_id", "quantity", "status")
     }
+    reversed_ids = {reference for *_, reference in reversals}
     bad_died = []
     for pk, batch_id, quantity, reference in died:
         found = mortalities.get(reference)
-        if found is None or found != (batch_id, quantity, MortalityRecord.Status.POSTED):
+        if found is None or found[:2] != (batch_id, quantity):
             bad_died.append(pk)
+        elif (found[2] == MortalityRecord.Status.POSTED) == (reference in reversed_ids):
+            # A standing death has no reversal; a voided one has exactly one.
+            bad_died.append(pk)
+    died_keys = {reference: (batch_id, quantity) for _, batch_id, quantity, reference in died}
+    bad_reversals = [
+        pk
+        for pk, batch_id, quantity, reference in reversals
+        if died_keys.get(reference) != (batch_id, quantity)
+        or mortalities[reference][2] != MortalityRecord.Status.VOIDED
+    ]
     return collect(
         problem_for(
             "quarantine.batch_mismatch",
@@ -136,8 +154,13 @@ def _quarantine_links() -> list[IntegrityProblem]:
         ),
         problem_for(
             "quarantine.died_without_mortality",
-            "DIED events whose mortality record is missing, voided, or of another batch or quantity",
+            "DIED events whose mortality record is missing, of another batch or quantity, or whose voided state does not match the reversal",
             bad_died,
+        ),
+        problem_for(
+            "quarantine.reversal_without_death",
+            "DIED_REVERSAL events with no matching DIED, or whose mortality is not voided",
+            bad_reversals,
         ),
     )
 

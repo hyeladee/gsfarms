@@ -138,14 +138,14 @@ class VoidPlacementTests(PlacementCase):
     def test_refused_when_the_birds_are_gone(self):
         services.record_mortality(self.batch.pk, 95, None, self.manager)
         self.refused(
-            Conflict, "insufficient_stock", services.void_placement,
+            Conflict, "placement_birds_gone", services.void_placement,
             self.placed.pk, "wrong count", self.manager,
         )
 
     def test_refused_when_the_birds_are_in_quarantine(self):
         services.quarantine_stock(self.batch.pk, 60, "sick", self.manager)
         self.refused(
-            Conflict, "insufficient_stock", services.void_placement,
+            Conflict, "placement_birds_gone", services.void_placement,
             self.placed.pk, "wrong count", self.manager,
         )
 

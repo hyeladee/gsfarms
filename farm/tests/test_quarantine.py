@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest import mock
 
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import TransactionTestCase
 
 from audit.models import AuditLog
@@ -442,20 +442,75 @@ class MortalityFromQuarantineTests(QuarantineTestCase):
         self.assertEqual(again.pk, first.pk)
         self.assertEqual(self.counts(), before)
 
-    def test_a_mortality_from_quarantine_cannot_be_voided(self):
+    def test_a_mortality_from_quarantine_can_be_voided(self):
         start = self.start(20)
         record = self.die(4, from_quarantine_id=start.pk)
-        self.assert_refused(
-            Conflict,
-            "mortality_from_quarantine",
-            services.void_mortality,
-            record.pk,
-            "mistake",
-            self.manager,
+        self.assertEqual(self.figures(), (996, 16, 980))
+        services.void_mortality(record.pk, "mistake", self.manager)
+        # The birds are back, in the same quarantine.
+        self.assertEqual(self.figures(), (1000, 20, 980))
+        self.assertEqual(selectors.quarantine_remaining(start.pk), 20)
+        event = QuarantineEvent.objects.get(type="DIED_REVERSAL")
+        self.assertEqual(
+            (event.origin_id, event.reference_id, event.quantity, event.batch_id),
+            (start.pk, record.pk, 4, self.batch.pk),
         )
-        # A normal mortality still can be.
+        entry = AuditLog.objects.filter(
+            entity_type="QUARANTINE_EVENT", entity_id=event.pk, action="CREATE"
+        )
+        self.assertTrue(entry.exists())
+
+    def test_a_voided_death_is_not_counted_as_died_in_quarantine(self):
+        start = self.start(20)
+        record = self.die(4, from_quarantine_id=start.pk)
+        self.die(2, from_quarantine_id=start.pk)
+        services.void_mortality(record.pk, "mistake", self.manager)
+        totals = selectors.quarantine_totals(self.batch.pk)
+        self.assertEqual(totals.total_died_in_quarantine, 2)
+        self.assertEqual(selectors.quarantine_remaining(start.pk), 18)
+
+    def test_birds_of_a_voided_death_can_be_released_or_die_again(self):
+        start = self.start(20)
+        record = self.die(20, from_quarantine_id=start.pk)
+        self.assertEqual(selectors.quarantine_remaining(start.pk), 0)
+        services.void_mortality(record.pk, "mistake", self.manager)
+        self.assertEqual(selectors.quarantine_remaining(start.pk), 20)
+        self.die(5, from_quarantine_id=start.pk)
+        self.assertEqual(selectors.quarantine_remaining(start.pk), 15)
+
+    def test_a_death_from_quarantine_is_voided_once(self):
+        start = self.start(20)
+        record = self.die(4, from_quarantine_id=start.pk)
+        services.void_mortality(record.pk, "mistake", self.manager)
+        self.assert_refused(
+            Conflict, "already_voided", services.void_mortality, record.pk, "again", self.manager
+        )
+        self.assertEqual(QuarantineEvent.objects.filter(type="DIED_REVERSAL").count(), 1)
+
+    def test_the_voided_death_is_clean_for_the_integrity_check(self):
+        start = self.start(20)
+        record = self.die(4, from_quarantine_id=start.pk)
+        services.void_mortality(record.pk, "mistake", self.manager)
+        self.assertEqual(
+            [p for p in selectors.integrity_problems() if p.check.startswith("quarantine.")], []
+        )
+
+    def test_the_integrity_check_sees_a_voided_death_without_its_reversal(self):
+        start = self.start(20)
+        record = self.die(4, from_quarantine_id=start.pk)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE farm_mortalityrecord SET status='VOIDED', voided_by_id=%s, "
+                "voided_at=now(), void_reason='x' WHERE id=%s",
+                [self.manager.pk, record.pk],
+            )
+        codes = {p.check for p in selectors.integrity_problems()}
+        self.assertIn("quarantine.died_without_mortality", codes)
+
+    def test_a_normal_mortality_can_still_be_voided(self):
         normal = self.die(3)
         services.void_mortality(normal.pk, "mistake", self.manager)
+        self.assertEqual(QuarantineEvent.objects.filter(type="DIED_REVERSAL").count(), 0)
 
 
 class BatchStatusTests(QuarantineTestCase):

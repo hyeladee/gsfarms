@@ -302,7 +302,7 @@ Anything not in these tables is refused. A status never changes to itself (that 
 #### 2.4.4 Things that must always be true
 These are the facts the integrity check (§2.4.8) looks for. A test and the check use this same list.
 
-- **Stock.** For every batch: `live_quantity >= 0`, `quarantined_quantity >= 0`, `available_quantity >= 0`, and `available_quantity <= live_quantity`. Every quarantine incident has `quarantine_remaining >= 0`. Every `RELEASE`, `DIED` and `VOID` event is on the same batch as the `START` it points to. Every `PLACEMENT_REVERSAL` points at a `PLACEMENT` of the same batch and the same number of birds, and every placement that was reversed has a `VOID` audit entry. Every `DIED` event points at a `POSTED` mortality record of the same batch and the same quantity (so a mortality recorded from quarantine can never be voided while its `DIED` event stands).
+- **Stock.** For every batch: `live_quantity >= 0`, `quarantined_quantity >= 0`, `available_quantity >= 0`, and `available_quantity <= live_quantity`. Every quarantine incident has `quarantine_remaining >= 0`. Every `RELEASE`, `DIED`, `DIED_REVERSAL` and `VOID` event is on the same batch as the `START` it points to. Every `PLACEMENT_REVERSAL` points at a `PLACEMENT` of the same batch and the same number of birds, and every placement that was reversed has a `VOID` audit entry. Every `DIED` event points at a mortality record of the same batch and the same quantity. If that record is `POSTED` it has no `DIED_REVERSAL`; if it is `VOIDED` it has exactly one. Every `DIED_REVERSAL` points at a `DIED` of the same batch and quantity whose mortality is `VOIDED`.
 - **Sales and stock.** A `DRAFT` sale has no movements. A `CONFIRMED` sale has exactly one `SALE` movement per item. A `CANCELLED` sale that was confirmed has one `SALE` and one `SALE_REVERSAL` per item. A `CONFIRMED` sale has `total > 0`, and `discount <= subtotal`. A `CANCELLED` sale has `net_paid == 0` and no `POSTED` return or adjustment.
 - **Returns.** For every sale item, returned quantity is never more than the quantity sold.
 - **Money.** For every sale: `amount_refunded <= amount_paid`, and `outstanding_balance >= 0`. A sale that is not `CONFIRMED` shows `outstanding_balance == 0`. Each `Payment` has the same amount as its transaction, and the transaction direction matches its type (`PAYMENT` is `IN`, `REFUND` is `OUT`). Every `Payment` points at exactly one of a sale or an opening balance, and a payment on an opening balance is always of type `PAYMENT`. For every opening balance: `amount_paid <= amount`, a `VOIDED` one has no `POSTED` payment, and a customer has at most one `POSTED` opening balance.
@@ -319,7 +319,7 @@ These are the facts the integrity check (§2.4.8) looks for. A test and the chec
 - **Internal functions refuse to run outside a transaction.** `post_bird_movement`, `acquire_batch_lock`, `acquire_period_lock`, `acquire_account_lock`, `acquire_sale_lock`, `acquire_opening_balance_lock`, `start_quarantine`, `void_quarantine` and `audit.log_event` all raise an error if there is no open `transaction.atomic()` block. This stops anyone calling them from a view or the shell by mistake.
 - **Database rules (second line of defence)**, in addition to the field rules above:
   - `BirdMovement`: `quantity` is not zero; the sign matches the type (`PLACEMENT`, `RETURN`, `SALE_REVERSAL`, `MORTALITY_REVERSAL` positive; `SALE`, `RETURN_REVERSAL`, `MORTALITY`, `PLACEMENT_REVERSAL` negative; `ADJUSTMENT` either); `reference_id` is empty exactly for `PLACEMENT` and `ADJUSTMENT`; one movement per (`type`, `reference_id`) for every type except those two, so nothing can be posted twice (a placement can be reversed once). A batch may have any number of placements.
-  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` per mortality record.
+  - `QuarantineEvent`: `quantity > 0`; `origin` is empty exactly for `START`; `reference_id` is set for `DIED`, `DIED_REVERSAL` and `VOID` and empty for `RELEASE`; at most one `VOID` per `START`; at most one `DIED` and at most one `DIED_REVERSAL` per mortality record.
   - `FinancialTransaction`: `amount > 0`; `reverses` is set exactly for `REVERSAL`, and is unique; a `CUSTOMER_PAYMENT` is `IN`, and a `CUSTOMER_REFUND` or `EXPENSE` is `OUT`. `Payment`: `amount > 0`.
   - Every void-marker model: `status` is `VOIDED` exactly when `voided_by`, `voided_at` and `void_reason` are all set.
   - `Payment`: exactly one of `sale` and `opening_balance` is set, and `opening_balance` is allowed only with type `PAYMENT`. `CustomerOpeningBalance`: `amount > 0`, and at most one `POSTED` row per customer.
@@ -675,18 +675,18 @@ What `date` holds for each type: `PLACEMENT` the date given to `place_birds` (th
 | Field | Type | Notes |
 |---|---|---|
 | batch | ForeignKey → `Batch` | required |
-| type | Choices | `START`, `RELEASE`, `DIED`, `VOID` |
+| type | Choices | `START`, `RELEASE`, `DIED`, `DIED_REVERSAL`, `VOID` |
 | quantity | PositiveIntegerField | `> 0` |
-| origin | ForeignKey → `QuarantineEvent` (itself) | empty for `START`. Required for `RELEASE`, `DIED` and `VOID`, and must point to a `START` event of the same batch |
-| date | DateField | required. Follows the farm-event date rule (§2.4.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `VOID` uses today |
+| origin | ForeignKey → `QuarantineEvent` (itself) | empty for `START`. Required for `RELEASE`, `DIED`, `DIED_REVERSAL` and `VOID`, and must point to a `START` event of the same batch |
+| date | DateField | required. Follows the farm-event date rule (§2.4.2). A `START` made by a return uses the return date, a `DIED` uses the mortality date, a `DIED_REVERSAL` and a `VOID` use today |
 | reason | TextField | filled on `START`, e.g. "Returned: sale S-0042" |
-| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED`: the `MortalityRecord`. Required on `DIED` and `VOID`, empty on `RELEASE` |
+| reference_id | PositiveIntegerField | nullable. On a `START` created by a return, and on the `VOID` that cancels it: the `SaleReturnItem`. On `DIED` and `DIED_REVERSAL`: the `MortalityRecord`. Required on `DIED`, `DIED_REVERSAL` and `VOID`, empty on `RELEASE` |
 | request_key | UUIDField | nullable, unique. Used only by a manual `START` and by `RELEASE` (§2.4.6) |
 | notes | TextField | — |
 | created_by | ForeignKey → `users.User` | required, `PROTECT` |
 | created_at | DateTimeField | auto |
 
-How it works: each `START` is one quarantine incident. Birds leave an incident in one of three ways: a `RELEASE` (back to sellable stock), a `DIED` event, or a `VOID` (the whole incident was recorded by mistake, so those birds are removed from stock instead). Each points back to its `START` through `origin`. Birds still in quarantine from an incident = the `START` quantity minus every `RELEASE`, `DIED` and `VOID` pointing at it, and this can never go below zero. Rows are never edited. There is no `status` and no `end_date`: both are derived. A partial release is simply another `RELEASE` event.
+How it works: each `START` is one quarantine incident. Birds leave an incident in one of three ways: a `RELEASE` (back to sellable stock), a `DIED` event, or a `VOID` (the whole incident was recorded by mistake, so those birds are removed from stock instead). If a death from quarantine is voided, a `DIED_REVERSAL` puts those birds back into the same incident. Each points back to its `START` through `origin`. Birds still in quarantine from an incident = the `START` quantity plus every `DIED_REVERSAL`, minus every `RELEASE`, `DIED` and `VOID` pointing at it, and this can never go below zero. Rows are never edited. There is no `status` and no `end_date`: both are derived. A partial release is simply another `RELEASE` event.
 
 **`MortalityRecord`**
 
@@ -708,11 +708,11 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 ### 5.2 Derived Properties (not stored)
 
 - **`live_quantity`** = `SUM(movement.quantity for movement in batch.movements)`
-- **`quarantined_quantity`** (birds in quarantine right now) = `SUM(START quantities) − SUM(RELEASE quantities) − SUM(DIED quantities) − SUM(VOID quantities)` over the batch's quarantine events
+- **`quarantined_quantity`** (birds in quarantine right now) = `SUM(START quantities) + SUM(DIED_REVERSAL quantities) − SUM(RELEASE quantities) − SUM(DIED quantities) − SUM(VOID quantities)` over the batch's quarantine events
 - **`available_quantity`** = `live_quantity − quarantined_quantity`
   - **Invariant: must never fall below zero.** Every caller that consumes this figure (`confirm_sale` in `sales`, `quarantine_stock` and `record_mortality` here) validates against it, under a row lock, before writing.
-- **`quarantine_remaining(start_event)`** (birds still in quarantine from one incident) = `start_event.quantity − SUM(quantity of the RELEASE, DIED and VOID events whose origin is start_event)`. Never below zero.
-- **Quarantine totals** (reporting): `total_quarantined = SUM(START) − SUM(VOID)`, `total_released = SUM(RELEASE)`, `total_died_in_quarantine = SUM(DIED)`.
+- **`quarantine_remaining(start_event)`** (birds still in quarantine from one incident) = `start_event.quantity + SUM(DIED_REVERSAL) − SUM(quantity of the RELEASE, DIED and VOID events whose origin is start_event)`. Never below zero.
+- **Quarantine totals** (reporting): `total_quarantined = SUM(START) − SUM(VOID)`, `total_released = SUM(RELEASE)`, `total_died_in_quarantine = SUM(DIED) − SUM(DIED_REVERSAL)`.
 - **`mortality_rate`** = `SUM(mortality_record.quantity for POSTED records of the batch) / birds_placed` — reporting only, never used in a validation path. Voided mortality records are ignored. `birds_placed` = `SUM(quantity)` of the batch's `PLACEMENT` and `PLACEMENT_REVERSAL` movements; it is 0 for a batch with none, and then the rate is `0.0000`. It is a fraction, not a percentage (`0.0125` means 1.25%), rounded half up to 4 decimal places. Deaths from quarantine count, because they are mortality records too.
 - **Bulk versions** (`farm/selectors.py`, §1.3.2): `batch_figures(batch_ids)` gives `live_quantity`, `quarantined_quantity`, `available_quantity` and `mortality_rate` for every batch asked for, in four queries (`BatchFigures`); `quarantine_totals(batch_id)` and `quarantine_totals_many(batch_ids)` give the three quarantine totals above (`QuarantineTotals`); `quarantine_remaining_many(start_event_ids)` gives `quarantine_remaining` for a list of incidents.
 
@@ -750,7 +750,7 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 
 **`void_placement(movement_id, reason, user)`**
 - **Permission:** `farm.void_placement`
-- **(Atomic & Locked)** The movement is a `PLACEMENT` (`not_a_placement`) that has no reversal yet (`already_voided`). `reason` is given. Posts a `PLACEMENT_REVERSAL` (the same number of birds, negative, `reference_id` = the placement's id, notes = the reason, dated today). If the birds are no longer there to take (sold, dead or in quarantine) the stock check refuses it (`insufficient_stock`) and nothing is written. Logs a `VOID` entry on the placement.
+- **(Atomic & Locked)** The movement is a `PLACEMENT` (`not_a_placement`) that has no reversal yet (`already_voided`). `reason` is given. Posts a `PLACEMENT_REVERSAL` (the same number of birds, negative, `reference_id` = the placement's id, notes = the reason, dated today). If the batch's `available_quantity` is less than the placement, because some birds were sold, died or are in quarantine, it is refused (`placement_birds_gone`, with a plain message saying so) and nothing is written. Logs a `VOID` entry on the placement.
 
 **Batches that have not started.** `adjust_stock`, `record_mortality` and `quarantine_stock` refuse a batch whose `start_date` is in the future (`batch_not_started`, a `Conflict`). Such a batch has no birds to correct, lose or quarantine.
 
@@ -789,13 +789,14 @@ How it works: each `START` is one quarantine incident. Birds leave an incident i
 **`void_mortality(mortality_id, reason, user)`**
 - **Permission:** `farm.void_mortality`
 - Voids a mortality that was recorded by mistake (for example 50 typed instead of 5). To correct it, void it and record the right one.
-- **Preconditions:** the `MortalityRecord` is `POSTED`; `reason` is given; the mortality was **not** recorded from quarantine (no `DIED` event points at it). A mortality from quarantine cannot be voided in V1: those birds were counted out of a quarantine incident that may since have changed, so the difference is corrected with `adjust_stock` and a note.
+- **Preconditions:** the `MortalityRecord` is `POSTED`; `reason` is given; if the mortality was recorded from quarantine, its birds go back into that same incident (see below).
 - **(Atomic & Locked)**
   1. Acquires the batch lock and checks the preconditions.
   2. Calls `post_bird_movement(type=MORTALITY_REVERSAL, quantity=+qty, reference_id=mortality_record.id, date=today)`.
-  3. Marks the record `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
-  4. Logs to `audit` (action `VOID`).
-- **Effect:** `live_quantity` and `available_quantity` go back up by `qty`, and `mortality_rate` ignores the record.
+  3. If the record has a `DIED` event, writes a `DIED_REVERSAL` event (same `origin`, same quantity, `reference_id` = the record, dated today) and logs it. The movement goes first, so stock never passes through a negative figure.
+  4. Marks the record `VOIDED` and fills `voided_by`, `voided_at`, `void_reason`.
+  5. Logs to `audit` (action `VOID`).
+- **Effect:** a normal mortality: `live_quantity` and `available_quantity` go back up by `qty`. From quarantine: `live_quantity` goes up by `qty` and the birds are back in the incident (`quarantined_quantity` up by `qty`, `available_quantity` unchanged). The `DIED` event stays as history. `mortality_rate` ignores the record.
 
 **`create_product(name, user, sku=None)`**
 - **Permission:** `farm.add_product`
@@ -1413,14 +1414,12 @@ None.
 - **Customers' unpaid Excel balances come in as opening balances.** `CustomerOpeningBalance` (in `sales`) is one amount per customer: no sale, no birds, never revenue. Payments toward it use the normal `Payment` and `FinancialTransaction` path through `record_opening_balance_payment`, and a customer's outstanding balance is what they owe on sales plus what they owe on the opening balance (§4.2). It is recorded and voided by Admin and Sales Manager, and can be voided only while nothing has been paid against it. A legacy-sale flag was rejected because it would put an exception into every stock rule and into the integrity check.
 - **Validation and guardrails (§2.4) are part of V1.** Money and sales can be dated up to 30 days back, so late entries carry the right date; an Admin's lock date stops a checked period from changing; farm events can be backdated up to 7 days. Cancelling a sale is dated like a void. New refunds, expenses and transfers cannot take an account below zero (voids are exempt). Every create service accepts a `request_key` so a double click cannot post twice. Customers' phone and email are unique when given.
 - **Ledgers cannot be changed or deleted**, in code, in bulk or in Django admin. `check_integrity` tests the facts in §2.4.4 after every deploy and every night.
-- **`void_mortality` exists for normal mortality only.** A mortality recorded from quarantine is corrected with `adjust_stock` and a note.
 - **The API comes after the V1 demo and is an adapter.** The demo screens are plain Django. The API uses DRF, but only in adapter files, so services never depend on it (§1.3.6). Clients sign in with stored tokens that can be revoked at once: browsers through the Next.js server, which keeps the tokens in httpOnly cookies, and mobile apps through secure storage (§1.3.7). Typed errors, selectors, service return values and the shared view-permission helper are built from the first line of service code, because the demo needs them too (§1.3.1 to §1.3.4).
 
 - **Data shapes are named and each check has one home.** Services and selectors have type hints and no unnamed dictionaries (§1.3.3). Forms and serializers check shape, services check permission, limits and business rules, and the database is the safety net (§2.4).
 
 ### 9.2 Still open
 - **A return cannot be voided once any of its birds has been released or has died.** The stock difference is then corrected with `adjust_stock`, but the return record keeps its original quantity. This is a deliberate limit: those birds may already be sold, so reversing them automatically could be wrong.
-- **Voiding a mortality that was recorded from quarantine** is not possible in V1 (§5.3). It would need a way to put birds back into a quarantine incident.
 
 - **An old debt cannot be partly forgiven in V1.** An opening balance has no refund, return or adjustment (§6.1). If a customer is excused part of an old debt, either leave it open, or void and re-record a lower amount while nothing has been paid against it. An adjustment for opening balances is planned (§9.4).
 

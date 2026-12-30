@@ -119,7 +119,7 @@ class VoidPlacementTests(PlacementScreenCase):
         response = self.client.post(self.void_url, {"reason": "wrong count"}, follow=True)
         self.assertRedirects(response, self.page)
         self.assertEqual(selectors.birds_placed(self.batch.pk), 500)
-        self.assertContains(response, "not enough birds")
+        self.assertContains(response, "no longer all in the batch")
 
     def test_a_blank_reason_changes_nothing(self):
         self.login(self.manager)

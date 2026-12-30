@@ -278,21 +278,21 @@ class VoidDeathsTests(EventScreenCase):
         self.login(self.manager)
         self.assertEqual(self.client.get(reverse("farm:mortality_void", args=[self.record.pk])).status_code, 405)
 
-    def test_a_death_from_quarantine_shows_the_button_and_the_service_refuses(self):
+    def test_a_death_from_quarantine_can_be_voided_from_the_screen(self):
         urls = self.urls()
         died = services.record_mortality(
             self.batch.pk, 2, None, self.manager, from_quarantine_id=self.incident.pk
         )
         self.login(self.manager)
         page = self.client.get(reverse("farm:batch_detail", args=[self.batch.pk])).content.decode()
-        # the screen does not copy the service's rule: it offers the button
         self.assertIn(reverse("farm:mortality_void", args=[died.pk]), page)
         self.assertIn(reverse("farm:mortality_void", args=[self.record.pk]), page)
         response = self.client.post(reverse("farm:mortality_void", args=[died.pk]), {"reason": "oops"}, follow=True)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "cannot be voided")
+        self.assertContains(response, "Deaths voided")
         died.refresh_from_db()
-        self.assertEqual(died.status, "POSTED")
+        self.assertEqual(died.status, "VOIDED")
+        self.assertEqual(selectors.quarantine_remaining(self.incident.pk), 10)
 
     def test_a_voided_death_has_no_button(self):
         self.urls()

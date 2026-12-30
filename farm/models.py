@@ -166,7 +166,8 @@ class MortalityRecord(RequestKeyModel, VoidMarkerModel):
 class QuarantineEvent(RequestKeyModel, LedgerModel):
     """
     The quarantine ledger. Each START is one incident. Birds leave it by a
-    RELEASE, a DIED or a VOID event that points back at the START (§5.1).
+    RELEASE, a DIED or a VOID event that points back at the START, and a
+    DIED_REVERSAL puts the birds of a voided death back into it (§5.1).
     Rows are written only by farm.services.
     """
 
@@ -175,7 +176,7 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
     batch = models.ForeignKey(
         Batch, on_delete=models.PROTECT, related_name="quarantine_events"
     )
-    type = models.CharField(max_length=7, choices=Type.choices)
+    type = models.CharField(max_length=13, choices=Type.choices)
     quantity = models.PositiveIntegerField()
     # Empty for START. For every other type, the START it belongs to.
     origin = models.ForeignKey(
@@ -187,7 +188,8 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
     )
     date = models.DateField()
     reason = models.TextField(blank=True)
-    # START from a return and its VOID: the SaleReturnItem. DIED: the MortalityRecord.
+    # START from a return and its VOID: the SaleReturnItem. DIED and
+    # DIED_REVERSAL: the MortalityRecord.
     reference_id = models.PositiveIntegerField(null=True, blank=True)
     notes = models.TextField(blank=True)
     created_by = models.ForeignKey(
@@ -211,13 +213,14 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
                 ),
                 name="farm_quarantineevent_origin_rule",
             ),
-            # DIED and VOID always say which record they belong to. RELEASE never does.
+            # DIED, DIED_REVERSAL and VOID always say which record they belong
+            # to. RELEASE never does.
             models.CheckConstraint(
                 condition=(
                     models.Q(type="START")
                     | (models.Q(type="RELEASE", reference_id__isnull=True))
                     | (
-                        models.Q(type__in=["DIED", "VOID"])
+                        models.Q(type__in=["DIED", "DIED_REVERSAL", "VOID"])
                         & models.Q(reference_id__isnull=False)
                     )
                 ),
@@ -232,6 +235,11 @@ class QuarantineEvent(RequestKeyModel, LedgerModel):
                 fields=["reference_id"],
                 condition=models.Q(type="DIED"),
                 name="farm_quarantineevent_one_died_per_mortality",
+            ),
+            models.UniqueConstraint(
+                fields=["reference_id"],
+                condition=models.Q(type="DIED_REVERSAL"),
+                name="farm_quarantineevent_one_died_reversal_per_mortality",
             ),
         ]
 

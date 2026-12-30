@@ -104,6 +104,7 @@ class QuarantineEventType(TextChoices):
     START = "START", "Start"
     RELEASE = "RELEASE", "Release"
     DIED = "DIED", "Died"
+    DIED_REVERSAL = "DIED_REVERSAL", "Death voided"
     VOID = "VOID", "Void"
 
 

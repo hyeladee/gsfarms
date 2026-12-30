@@ -33,9 +33,10 @@ from farm.shapes import (
     QuarantineTotals,
 )
 
-# Birds in quarantine: every START counts up, every other event counts down.
+# Birds in quarantine: a START and a DIED_REVERSAL (a voided death, its birds
+# come back) count up, every other event counts down. The one definition.
 _QUARANTINE_SIGN = Case(
-    When(type=QuarantineEvent.Type.START, then=F("quantity")),
+    When(type__in=[QuarantineEvent.Type.START, QuarantineEvent.Type.DIED_REVERSAL], then=F("quantity")),
     default=-F("quantity"),
     output_field=IntegerField(),
 )
@@ -55,8 +56,8 @@ def live_quantity(batch_id: int) -> int:
 
 def quarantined_quantity(batch_id: int) -> int:
     """
-    Birds in quarantine right now (§5.2): every START, minus every RELEASE,
-    DIED and VOID.
+    Birds in quarantine right now (§5.2): every START and DIED_REVERSAL, minus
+    every RELEASE, DIED and VOID.
     """
     return QuarantineEvent.objects.filter(batch_id=batch_id).aggregate(
         total=Coalesce(Sum(_QUARANTINE_SIGN), 0)
@@ -66,18 +67,18 @@ def quarantined_quantity(batch_id: int) -> int:
 def quarantine_remaining(start_event_id: int) -> int:
     """
     Birds still in quarantine from one incident (§5.2): the START quantity
-    minus every RELEASE, DIED and VOID that points at it. 0 if there is no
-    such START.
+    minus every RELEASE, DIED and VOID that points at it, plus every
+    DIED_REVERSAL. 0 if there is no such START.
     """
     start = QuarantineEvent.objects.filter(
         pk=start_event_id, type=QuarantineEvent.Type.START
     ).first()
     if start is None:
         return 0
-    left = QuarantineEvent.objects.filter(origin_id=start.pk).aggregate(
-        total=Coalesce(Sum("quantity"), 0)
+    change = QuarantineEvent.objects.filter(origin_id=start.pk).aggregate(
+        total=Coalesce(Sum(_QUARANTINE_SIGN), 0)
     )["total"]
-    return start.quantity - left
+    return start.quantity + change
 
 
 def return_quarantine_start(sale_return_item_id: int) -> int | None:
@@ -103,7 +104,7 @@ def quarantine_totals(batch_id: int) -> QuarantineTotals:
     """
     The reporting totals of a batch's quarantine events (§5.2):
     total_quarantined = START - VOID, total_released = RELEASE,
-    total_died_in_quarantine = DIED. All zero if the batch has no events.
+    total_died_in_quarantine = DIED - DIED_REVERSAL. All zero if the batch has no events.
     """
     Type = QuarantineEvent.Type
     sums = QuarantineEvent.objects.filter(batch_id=batch_id).aggregate(
@@ -111,11 +112,12 @@ def quarantine_totals(batch_id: int) -> QuarantineTotals:
         void=Coalesce(Sum("quantity", filter=Q(type=Type.VOID)), 0),
         released=Coalesce(Sum("quantity", filter=Q(type=Type.RELEASE)), 0),
         died=Coalesce(Sum("quantity", filter=Q(type=Type.DIED)), 0),
+        died_back=Coalesce(Sum("quantity", filter=Q(type=Type.DIED_REVERSAL)), 0),
     )
     return QuarantineTotals(
         total_quarantined=sums["start"] - sums["void"],
         total_released=sums["released"],
-        total_died_in_quarantine=sums["died"],
+        total_died_in_quarantine=sums["died"] - sums["died_back"],
     )
 
 
@@ -394,7 +396,7 @@ def _incidents(starts: list[QuarantineEvent]) -> list[QuarantineIncident]:
             reason=e.reason,
             remaining=remaining[e.pk],
             released=outcomes[e.pk].get("RELEASE", 0),
-            died=outcomes[e.pk].get("DIED", 0),
+            died=outcomes[e.pk].get("DIED", 0) - outcomes[e.pk].get("DIED_REVERSAL", 0),
             voided=outcomes[e.pk].get("VOID", 0),
             from_return=e.reference_id is not None,
         )
@@ -575,13 +577,14 @@ def quarantine_totals_many(batch_ids: Iterable[int]) -> dict[int, QuarantineTota
             void=Coalesce(Sum("quantity", filter=Q(type=Type.VOID)), 0),
             released=Coalesce(Sum("quantity", filter=Q(type=Type.RELEASE)), 0),
             died=Coalesce(Sum("quantity", filter=Q(type=Type.DIED)), 0),
+            died_back=Coalesce(Sum("quantity", filter=Q(type=Type.DIED_REVERSAL)), 0),
         )
     )
     found = {
         row["batch_id"]: QuarantineTotals(
             total_quarantined=row["start"] - row["void"],
             total_released=row["released"],
-            total_died_in_quarantine=row["died"],
+            total_died_in_quarantine=row["died"] - row["died_back"],
         )
         for row in rows
     }
@@ -598,8 +601,10 @@ def quarantine_remaining_many(start_event_ids: Iterable[int]) -> dict[int, int]:
             pk__in=set(start_event_ids), type=QuarantineEvent.Type.START
         ).values_list("pk", "quantity")
     )
-    left = _sum_by(QuarantineEvent.objects.filter(origin_id__in=starts), "origin_id", "quantity")
-    return {pk: quantity - left.get(pk, 0) for pk, quantity in starts.items()}
+    change = _sum_by(
+        QuarantineEvent.objects.filter(origin_id__in=starts), "origin_id", _QUARANTINE_SIGN
+    )
+    return {pk: quantity + change.get(pk, 0) for pk, quantity in starts.items()}
 
 
 def movement_counts(movement_type: str) -> dict[int, int]:

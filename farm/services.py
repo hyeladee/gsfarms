@@ -402,6 +402,12 @@ def void_placement(movement_id: int, reason: str, user) -> BirdMovement:
             type=BirdMovement.Type.PLACEMENT_REVERSAL, reference_id=placement.pk
         ).exists():
             raise Conflict("already_voided", "This placement is already voided.")
+        if available_quantity(placement.batch_id) < placement.quantity:
+            raise Conflict(
+                "placement_birds_gone",
+                "These birds are no longer all in the batch: some were sold, "
+                "died or are in quarantine. Deal with those first.",
+            )
         reversal = post_bird_movement(
             placement.batch_id,
             -placement.quantity,
@@ -627,8 +633,9 @@ def record_mortality(
 
 def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
     """
-    Void a mortality recorded by mistake and put its birds back (§5.3). A
-    mortality recorded from quarantine cannot be voided in V1: use adjust_stock.
+    Void a mortality recorded by mistake and put its birds back (§5.3). If the
+    birds died in quarantine, they go back into that quarantine (a DIED_REVERSAL
+    event), so they can be released or recorded again.
     """
     authorize(user, "farm.void_mortality")
     why = clean_reason(reason, "reason")
@@ -642,14 +649,13 @@ def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
         record = MortalityRecord.objects.select_for_update().get(pk=mortality_id)
         if record.status != MortalityRecord.Status.POSTED:
             raise Conflict("already_voided", "This record is already voided.")
-        if QuarantineEvent.objects.filter(
-            type=QuarantineEvent.Type.DIED, reference_id=record.pk
-        ).exists():
-            raise Conflict(
-                "mortality_from_quarantine",
-                "A mortality recorded from quarantine cannot be voided. "
-                "Correct it with a stock adjustment and a note.",
-            )
+        died = (
+            QuarantineEvent.objects.select_related("origin")
+            .filter(type=QuarantineEvent.Type.DIED, reference_id=record.pk)
+            .first()
+        )
+        # The stock goes up first, then the quarantine takes the birds back, so
+        # the available figure never dips below zero on the way.
         post_bird_movement(
             record.batch_id,
             record.quantity,
@@ -658,6 +664,17 @@ def void_mortality(mortality_id: int, reason: str, user) -> MortalityRecord:
             today(),
             user,
         )
+        if died is not None:
+            _write_quarantine_event(
+                user,
+                record.batch_id,
+                QuarantineEvent.Type.DIED_REVERSAL,
+                died.quantity,
+                today(),
+                origin=died.origin,
+                reason=why,
+                reference_id=record.pk,
+            )
         record.mark_voided(user=user, reason=why)
         log_event(
             user,
